@@ -177,7 +177,7 @@ def rebin_pair_counts(
     )
 
     # interpolate in θ²:
-    # the analytical cumulative pair count is a linear function of θ², 
+    # the analytical cumulative pair count is a linear function of θ²,
     # so linear interpolation in θ² is a good choice
     cumsum_out = interp1d(theta_edges_in**2, cumsum, axis=0, kind='linear')(theta2_out)
 
@@ -233,8 +233,8 @@ def dnpair_from_pair_counts(
     if np.any(npair <= 0) or not np.all(np.isfinite(npair)):
         raise ValueError('The pair counts must be finite and positive')
 
-    # y = dN/dθ \sim , with N = npair. Then take the log to perform
-    # linear interpolation in log-log space
+    # y = dN/dθ ≈ npair / Δθ (bin average, assigned to the bin centers).
+    # Then take the log to perform linear interpolation in log-log space
     theta_widths = np.diff(theta_edges_in)
     theta_centers = 0.5 * (theta_edges_in[1:] + theta_edges_in[:-1])
     log_dnpair = np.log(npair / theta_widths[:, None, None])

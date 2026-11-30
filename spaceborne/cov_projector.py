@@ -158,17 +158,30 @@ def rebin_pair_counts(
     (dN/dtheta ∝ theta). This is exact for the ideal counts, and for any counts if
     the output edges are a subset of the input ones.
     """
+    # check that the new outer bin edges fall inside the original (fine) range.
+    # extrapolation is not allowed.
     _check_theta_range(
         theta_edges_out[0], theta_edges_out[-1], theta_edges_in, 'theta binning'
     )
-    cumsum = np.concatenate(
-        [np.zeros((1, *npair.shape[1:])), np.cumsum(npair, axis=0)], axis=0
-    )
+
+    cumsum = np.cumsum(npair, axis=0)  # take cumulative sum along the theta axis
+
+    # append a zero at the beginning, so that cumsum[i] = N(<theta_edges_in[i])
+    z_axis_shape = npair.shape[1:]  # npair.shape = (n_theta, zbins, zbins)
+    cumsum = np.concatenate([np.zeros((1, *z_axis_shape)), cumsum], axis=0)
+
     # clip: the range check above allows a tiny tolerance beyond the input edges
+    # values outside the interval are clipped to the interval edges
     theta2_out = np.clip(
         theta_edges_out**2, theta_edges_in[0] ** 2, theta_edges_in[-1] ** 2
     )
+
+    # interpolate in θ²:
+    # the analytical cumulative pair count is a linear function of θ², 
+    # so linear interpolation in θ² is a good choice
     cumsum_out = interp1d(theta_edges_in**2, cumsum, axis=0, kind='linear')(theta2_out)
+
+    # switch back from cumulative counts to per-bin counts by differencing
     return np.diff(cumsum_out, axis=0)
 
 
@@ -196,7 +209,7 @@ def dnpair_from_pair_counts(
 ) -> np.ndarray:
     """dN/dtheta on theta_out from (fine) pair counts.
 
-    dN/dtheta is count / bin width, at the arithmetic bin centres (where it is exact
+    dN/dtheta is count / bin width, at the arithmetic bin centers (where it is exact
     for the ideal counts), interpolated linearly in log-log, and extrapolated within
     the outermost half bins. Interpolating in log-log keeps dN/dtheta positive (also
     in the extrapolated half bins, where a linear extrapolation can turn negative),
@@ -210,18 +223,31 @@ def dnpair_from_pair_counts(
     -------
     np.ndarray, shape (len(theta_out), zbins, zbins)
     """
+
+    # check that the theta grid edges fall inside the original (fine) range.
+    # here extrapolation is allowed for the outermost half bins.
     _check_theta_range(
         np.min(theta_out), np.max(theta_out), theta_edges_in, 'COSEBIs theta grid'
     )
+    # check positivity and finiteness of the input counts
     if np.any(npair <= 0) or not np.all(np.isfinite(npair)):
         raise ValueError('The pair counts must be finite and positive')
-    widths = np.diff(theta_edges_in)
-    centres = 0.5 * (theta_edges_in[1:] + theta_edges_in[:-1])
-    log_dnpair = np.log(npair / widths[:, None, None])
-    interp = interp1d(
-        np.log(centres), log_dnpair, axis=0, kind='linear', fill_value='extrapolate'
-    )
-    return np.exp(interp(np.log(theta_out)))
+
+    # y = dN/dθ \sim , with N = npair. Then take the log to perform
+    # linear interpolation in log-log space
+    theta_widths = np.diff(theta_edges_in)
+    theta_centers = 0.5 * (theta_edges_in[1:] + theta_edges_in[:-1])
+    log_dnpair = np.log(npair / theta_widths[:, None, None])
+    log_centers = np.log(theta_centers)
+    log_theta_out = np.log(theta_out)
+
+    # interpolate
+    log_result = interp1d(
+        log_centers, log_dnpair, axis=0, kind='linear', fill_value='extrapolate'
+    )(log_theta_out)
+
+    # move back to linear space
+    return np.exp(log_result)
 
 
 def warn_if_pair_counts_off(

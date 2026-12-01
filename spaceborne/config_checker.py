@@ -234,7 +234,9 @@ class SpaceborneConfigChecker:
         )
 
         if _cfgnz['shift_nz']:
-            assert isinstance(_cfgnz['dz_sources'], list), 'nz: dz_sources must be a list'
+            assert isinstance(_cfgnz['dz_sources'], list), (
+                'nz: dz_sources must be a list'
+            )
             assert isinstance(_cfgnz['dz_lenses'], list), 'nz: dz_lenses must be a list'
             assert all(isinstance(x, float) for x in _cfgnz['dz_sources']), (
                 'nz: All elements in dz_sources must be floats'
@@ -391,6 +393,12 @@ class SpaceborneConfigChecker:
         assert isinstance(_covcfg['include_sampling_noise'], bool), (
             'covariance: include_sampling_noise must be a boolean'
         )
+        assert isinstance(_covcfg['pair_counts'], str), (
+            'covariance: pair_counts must be a string'
+        )
+        assert isinstance(_covcfg['pair_counts_filename'], (str, type(None))), (
+            'covariance: pair_counts_filename must be a string or None'
+        )
         assert isinstance(_covcfg['which_pk_responses'], str), (
             'covariance: which_pk_responses must be a string'
         )
@@ -419,112 +427,92 @@ class SpaceborneConfigChecker:
             'covariance: save_mcms must be a boolean'
         )
 
-        # PyCCL
-        assert isinstance(self.cfg['PyCCL'], dict), (
-            "Section 'PyCCL' must be a dictionary"
-        )
-        pyccl_cfg = self.cfg['PyCCL']
-        assert isinstance(pyccl_cfg['cov_integration_method'], str), (
-            'PyCCL: cov_integration_method must be a string'
-        )
-        assert isinstance(pyccl_cfg['use_default_k_a_grids'], bool), (
-            'PyCCL: use_default_k_a_grids must be a boolean'
-        )
-
         # precision
-        assert isinstance(self.cfg['precision'], dict), (
-            "Section 'precision' must be a dictionary"
-        )
-        precision_cfg = self.cfg['precision']
-        assert isinstance(precision_cfg['ell_min_proj'], int), (
+        _cfgprc = self.cfg['precision']
+        assert isinstance(_cfgprc, dict), "Section 'precision' must be a dictionary"
+        assert isinstance(_cfgprc['ell_min_proj'], int), (
             'precision: ell_min_proj must be an int'
         )
-        assert isinstance(precision_cfg['ell_max_proj'], int), (
+        assert isinstance(_cfgprc['ell_max_proj'], int), (
             'precision: ell_max_proj must be an int'
         )
-        assert isinstance(precision_cfg['ell_bins_proj_gauss'], int), (
+        assert isinstance(_cfgprc['ell_bins_proj_gauss'], int), (
             'precision: ell_bins_proj_gauss must be an int'
         )
-        assert isinstance(precision_cfg['theta_max_arcmin_cosebis'], int), (
+        assert isinstance(_cfgprc['theta_max_arcmin_cosebis'], int), (
             'precision: theta_max_arcmin_cosebis must be an int'
         )
-        assert isinstance(precision_cfg['theta_steps_cosebis'], int), (
+        assert isinstance(_cfgprc['theta_steps_cosebis'], int), (
             'precision: theta_steps_cosebis must be an int'
         )
-        assert isinstance(precision_cfg['ell_bins_proj_nongauss'], int), (
+        assert isinstance(_cfgprc['ell_bins_proj_nongauss'], int), (
             'precision: ell_bins_proj_nongauss must be an int'
         )
-        assert isinstance(precision_cfg['ell_bins_proj_nongauss_cosebis'], int), (
+        assert isinstance(_cfgprc['ell_bins_proj_nongauss_cosebis'], int), (
             'precision: ell_bins_proj_nongauss_cosebis must be an int'
         )
-        assert isinstance(precision_cfg['proj_gauss_integration_method'], str), (
+        assert isinstance(_cfgprc['proj_gauss_integration_method'], str), (
             'precision: proj_gauss_integration_method must be a string'
         )
-        assert isinstance(precision_cfg['proj_nongauss_integration_method'], str), (
+        assert isinstance(_cfgprc['proj_nongauss_integration_method'], str), (
             'precision: proj_nongauss_integration_method must be a string'
         )
-        assert isinstance(precision_cfg['jax_enable_x64'], bool), (
+        assert isinstance(_cfgprc['jax_enable_x64'], bool), (
             'precision: jax_enable_x64 must be a boolean'
         )
-        assert isinstance(precision_cfg['log10_k_min'], float), (
+        assert isinstance(_cfgprc['log10_k_min'], float), (
             'precision: log10_k_min must be a float'
         )
-        assert isinstance(precision_cfg['log10_k_max'], float), (
+        assert isinstance(_cfgprc['log10_k_max'], float), (
             'precision: log10_k_max must be a float'
         )
-        assert isinstance(precision_cfg['k_steps'], int), (
-            'precision: k_steps must be an int'
-        )
-        assert isinstance(precision_cfg['z_min'], float), (
-            'precision: z_min must be a float'
-        )
-        assert isinstance(precision_cfg['z_max'], float), (
-            'precision: z_max must be a float'
-        )
-        assert isinstance(precision_cfg['delta_z'], float), (
+        assert isinstance(_cfgprc['k_steps'], int), 'precision: k_steps must be an int'
+        assert isinstance(_cfgprc['z_min'], float), 'precision: z_min must be a float'
+        assert isinstance(_cfgprc['z_max'], float), 'precision: z_max must be a float'
+        assert isinstance(_cfgprc['delta_z'], float), (
             'precision: delta_z must be a float'
         )
-        assert isinstance(precision_cfg['delta_z_trisp_SSC'], float), (
+        assert isinstance(_cfgprc['delta_z_trisp_SSC'], float), (
             'precision: delta_z_trisp_SSC must be a float'
         )
-        assert isinstance(precision_cfg['delta_z_trisp_cNG'], float), (
+        assert isinstance(_cfgprc['delta_z_trisp_cNG'], float), (
             'precision: delta_z_trisp_cNG must be a float'
         )
-        assert isinstance(precision_cfg['use_KE_approximation'], bool), (
-            'precision: use_KE_approximation must be a boolean'
+        assert isinstance(_cfgprc['use_TH_approximation'], bool), (
+            'precision: use_TH_approximation must be a boolean'
         )
-        assert isinstance(precision_cfg['iNKA'], bool), (
-            'precision: iNKA must be a boolean'
+        assert isinstance(_cfgprc['iNKA'], bool), 'precision: iNKA must be a boolean'
+        assert isinstance(_cfgprc['spin0'], bool), 'precision: spin0 must be a boolean'
+        assert isinstance(_cfgprc.get('use_default_ccl_k_a_grids', False), bool), (
+            'precision: use_default_ccl_k_a_grids must be a boolean'
         )
-        assert isinstance(precision_cfg['spin0'], bool), (
-            'precision: spin0 must be a boolean'
-        )
-        pixwin_nside = precision_cfg.get('pixwin_nside')
+
+        pixwin_nside = _cfgprc.get('pixwin_nside')
         assert pixwin_nside is None or (
             isinstance(pixwin_nside, int)
             and pixwin_nside > 0
             and pixwin_nside & (pixwin_nside - 1) == 0
         ), 'precision: pixwin_nside must be None or a power of 2'
-        ell_max_nmt = precision_cfg.get('ell_max_nmt')
+        ell_max_nmt = _cfgprc.get('ell_max_nmt')
         assert ell_max_nmt is None or (
             isinstance(ell_max_nmt, int)
             and not isinstance(ell_max_nmt, bool)
             and ell_max_nmt > 0
         ), 'precision: ell_max_nmt must be None or a positive int'
-        assert isinstance(precision_cfg.get('iNKA_eb_leakage', True), bool), (
+        assert isinstance(_cfgprc.get('iNKA_eb_leakage', True), bool), (
             'precision: iNKA_eb_leakage must be a boolean'
         )
-        assert isinstance(precision_cfg['n_samples_wf'], int), (
+        assert isinstance(_cfgprc['n_samples_wf'], int), (
             'precision: n_samples_wf must be an int'
         )
-        assert isinstance(precision_cfg['spline_params'], (dict, type(None))), (
+        assert isinstance(_cfgprc['spline_params'], (dict, type(None))), (
             'precision: spline_params must be a dictionary or None'
         )
 
-        assert isinstance(precision_cfg['gsl_params'], (dict, type(None))), (
+        assert isinstance(_cfgprc['gsl_params'], (dict, type(None))), (
             'precision: gsl_params must be a dictionary or None'
         )
-        assert isinstance(precision_cfg['spline_params'], (dict, type(None))), (
+        assert isinstance(_cfgprc['spline_params'], (dict, type(None))), (
             'precision: spline_params must be a dictionary or None'
         )
 
@@ -623,16 +611,42 @@ class SpaceborneConfigChecker:
             ), 'Value mismatch for logT_AGN in the parameters definition'
 
     def check_cov(self) -> None:
-        assert self.cfg['covariance']['ng_cov_gal_bias_model'] in (
-            'linear_bias',
-            'HOD',
-        ), 'ng_cov_gal_bias_model must be either "linear_bias" or "HOD"'
-        assert self.cfg['covariance']['triu_tril'] in ('triu', 'tril'), (
+        _cfgcov = self.cfg['covariance']
+        assert _cfgcov['ng_cov_gal_bias_model'] in ('linear_bias', 'HOD'), (
+            'ng_cov_gal_bias_model must be either "linear_bias" or "HOD"'
+        )
+        assert _cfgcov['triu_tril'] in ('triu', 'tril'), (
             'triu_tril must be either "triu" or "tril"'
         )
-        assert self.cfg['covariance']['row_col_major'] in ('row-major', 'col-major'), (
+        assert _cfgcov['row_col_major'] in ('row-major', 'col-major'), (
             'row_col_major must be either "row-major" or "col-major"'
         )
+
+        if (
+            _cfgcov['save_cov_fits']
+            and self.cfg['probe_selection']['space'] != 'harmonic'
+        ):
+            warnings.warn(
+                'Official Euclid .fits output format is only supported for harmonic '
+                'space covariance matrices for the moment',
+                stacklevel=1,
+            )
+
+        # the pair counts only enter the real-space and COSEBIs SN term
+        assert _cfgcov['pair_counts'] in ('analytic', 'from_input'), (
+            'covariance: pair_counts must be either "analytic" or "from_input"'
+        )
+        if (
+            _cfgcov['pair_counts'] == 'from_input'
+            and self.cfg['probe_selection']['space'] in ('real', 'cosebis')
+            and _cfgcov['G']
+            and _cfgcov['include_sampling_noise']
+        ):
+            pc_filename = _cfgcov['pair_counts_filename']
+            assert pc_filename is not None and os.path.isfile(pc_filename), (
+                'covariance: pair_counts is "from_input", but pair_counts_filename '
+                f'({pc_filename}) is not an existing file'
+            )
 
         if self.cfg['covariance']['partial_sky_method'] in ['NaMaster', 'ensemble']:
             assert self.cfg['probe_selection']['space'] == 'harmonic', (
@@ -769,12 +783,12 @@ class SpaceborneConfigChecker:
 
         if (
             self.cfg['covariance']['SSC']
-            and not self.cfg['precision']['use_KE_approximation']
+            and not self.cfg['precision']['use_TH_approximation']
         ) and (
             compare_against_oc or self.cfg['covariance']['SSC_code'] == 'OneCovariance'
         ):
             raise ValueError(
-                'The KE approximation for the SSC term is disabled in the '
+                'The TH approximation for the SSC term is disabled in the '
                 'configuration, but OneCovariance uses it. '
                 'Results for GGL and GG might be inconsistent.'
             )
@@ -793,6 +807,24 @@ class SpaceborneConfigChecker:
                 "Please set SSC_code: 'Spaceborne' or disable magnification bias."
             )
 
+        # The PyCCL HOD cNG is not reliable:
+        # - the HOD trispectrum decays slowly at high k, and the CCL Limber integral
+        #   starts at chi = 0 for n(z) with support at z -> 0 (e.g. DR1): the integral
+        #   diverges, and the result depends on the integration step (GG elements off
+        #   by up to x2600, sigma(b_g) by ~3% on DR1);
+        # - pyccl.halos.pk_4pt.halomod_trispectrum_2h_13 (checked up to v3.3.3) takes
+        #   shortcuts that are wrong for mixed matter/galaxy profiles;
+        # - the HOD is not consistent with the linear galaxy bias used in the C_ells.
+        if pyccl_cng and cov_cfg['ng_cov_gal_bias_model'] == 'HOD':
+            raise ValueError(
+                'The PyCCL cNG with ng_cov_gal_bias_model: HOD is not supported: its '
+                'Limber integral diverges at small comoving distance for n(z) with '
+                'support at z ~ 0, its 2-halo (1+3) term could have a bug in CCL for '
+                'mixed matter/galaxy profiles, and the HOD is not consistent with the '
+                'linear galaxy bias of the C_ells. Please use ng_cov_gal_bias_model: '
+                "'linear_bias' for the moment."
+            )
+
         # same for the HOD cNG, whose galaxy legs are paired with the HOD trispectrum.
         # The linear-bias cNG pairs the full galaxy kernel with the matter
         # trispectrum, and is therefore correct
@@ -803,16 +835,6 @@ class SpaceborneConfigChecker:
                 "ng_cov_gal_bias_model: 'linear_bias' or disable magnification bias."
             )
 
-        # pyccl.halos.pk_4pt.halomod_trispectrum_2h_13 (checked up to v3.3.3) takes
-        # shortcuts that are wrong for mixed matter/galaxy profiles
-        if pyccl_cng and cov_cfg['ng_cov_gal_bias_model'] == 'HOD':
-            warnings.warn(
-                'The PyCCL cNG with ng_cov_gal_bias_model: HOD uses the HOD '
-                'trispectrum, whose 2-halo (1+3) term could have a bug in CCL for mixed'
-                ' matter/galaxy profiles (e.g. the LLGG and GLGG blocks). The HOD is '
-                'also not consistent with the linear galaxy bias used in the C_ells.',
-                stacklevel=2,
-            )
         if cov_cfg['ng_cov_gal_bias_model'] == 'HOD':
             warnings.warn(
                 'At the moment, the Cls use linear galaxy bias, so selecting '
@@ -930,6 +952,17 @@ class SpaceborneConfigChecker:
                     f'the configured {forced_keys} will be ignored.',
                     stacklevel=2,
                 )
+                
+    def check_implemented(self) -> None:
+        """Check that the requested configuration is implemented."""
+        if (
+            self.cfg['covariance']['SSC']
+            and self.cfg['covariance']['which_pk_responses'] == 'separate_universe'
+        ):
+            raise NotImplementedError(
+                'The separate universe response needs updating. '
+                'Please use "which_pk_responses: halo_model" for the moment.'
+            )
 
     def run_all_checks(self) -> None:
         self.check_types()
@@ -947,3 +980,4 @@ class SpaceborneConfigChecker:
         self.check_cosmo()
         self.check_cov()
         self.check_projection_methods()
+        self.check_implemented()

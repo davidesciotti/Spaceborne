@@ -8,19 +8,23 @@ The key insight is that different statistics share the same integrand building
 (SVA, MIX terms) but differ in how they project from Cl to the observable space.
 """
 
+import warnings
 from collections.abc import Callable
 from functools import partial
 
 import numpy as np
 from scipy.integrate import quad_vec
 from scipy.integrate import simpson as simps
-from scipy.interpolate import make_interp_spline
+from scipy.interpolate import interp1d, make_interp_spline
 
 from spaceborne import constants as const
 
 
-def get_npair(theta_1_u, theta_1_l, survey_area_sr, n_eff_i, n_eff_j):
-    r"""Compute total (ideal) number of pairs in a theta bin, i.e., N(theta).
+# ! ============================= pair counts ===============================
+# Analytical
+def npairs_analytical(theta_1_u, theta_1_l, survey_area_sr, n_eff_i, n_eff_j):
+    r"""Compute total ("analytical"/"ideal") number of pairs in a theta bin,
+    i.e.:
     N(θ) = π (θ_u^2 - θ_l^2) * A * n_i * n_j
          = \int_{θ_l}^{θ_u} dθ (dN(θ)/dθ)
     """
@@ -31,7 +35,7 @@ def get_npair(theta_1_u, theta_1_l, survey_area_sr, n_eff_i, n_eff_j):
     )
 
 
-def get_dnpair(theta, survey_area_sr, n_eff_i, n_eff_j):
+def dnpairs_analytical(theta, survey_area_sr, n_eff_i, n_eff_j):
     r"""Compute differential (ideal) number of pairs, i.e. dN(theta)/dtheta.
     dN(θ)/dθ = 2π θ * A * n_i * n_j
     """
@@ -40,8 +44,233 @@ def get_dnpair(theta, survey_area_sr, n_eff_i, n_eff_j):
     return 2 * np.pi * theta * survey_area_sr * n_eff_i_sr * n_eff_j_sr
 
 
-def get_delta_tomo(probe_a_ix: int, probe_b_ix: int, zbins: int) -> np.ndarray:
-    return np.eye(zbins) if probe_a_ix == probe_b_ix else np.zeros((zbins, zbins))
+# Measured on the data. Conventions:
+# - for each (fine) theta bin, the file holds the sums over the pairs of the weight
+#   products, sum_w = sum w_a w_b, and of their squares, sum_w2 = sum (w_a w_b)^2.
+#   The effective pair count is sum_w^2 / sum_w2 (= the number of pairs for unit
+#   weights). Unlike the effective counts, the two sums are additive, so they can be
+#   rebinned exactly (see rebin_effective_pair_counts);
+# - auto bins hold the *ordered* sums (each pair counted twice, as in
+#   npairs_analytical), not the unique-pair ones of a single-catalogue treecorr run;
+# - arrays have shape (n_theta, zbins, zbins), GL is (theta, lens bin, source bin);
+# - they are indexed by the harmonic-space probe they refer to: 'LL', 'GL', 'GG'.
+PAIR_SUMS = ('sum_w', 'sum_w2')
+
+
+def load_pair_counts(filename: str, zbins: int) -> tuple[np.ndarray, dict]:
+    """Read the measured pair weight sums from a .npz file.
+
+    The file contains 'theta_edges_arcmin', shape (n_theta + 1,), and, for any of the
+    probes 'LL', 'GL', 'GG', the two arrays 'sum_w_<probe>' and 'sum_w2_<probe>',
+    each of shape (n_theta, zbins, zbins).
+
+    Returns
+    -------
+    theta_edges_rad : np.ndarray, shape (n_theta + 1,)
+    pair_sums_dict : dict
+        {'LL' | 'GL' | 'GG': (sum_w, sum_w2)}, only for the probes present in the
+        file, each array of shape (n_theta, zbins, zbins).
+    """
+    with np.load(filename) as data:
+        if 'theta_edges_arcmin' not in data:
+            raise KeyError(f"'theta_edges_arcmin' not found in {filename}")
+        theta_edges_arcmin = np.asarray(data['theta_edges_arcmin'], dtype=float)
+        pair_sums_dict = {}
+        for key in const.HS_DIAG_PROBES:
+            present = [f'{s}_{key}' in data for s in PAIR_SUMS]
+            if not any(present):
+                continue
+            if not all(present):
+                raise KeyError(
+                    f'{filename} must contain both sum_w_{key} and sum_w2_{key}, '
+                    'or neither'
+                )
+            pair_sums_dict[key] = tuple(
+                np.asarray(data[f'{s}_{key}'], dtype=float) for s in PAIR_SUMS
+            )
+
+    if (
+        theta_edges_arcmin.ndim != 1
+        or not np.all(np.isfinite(theta_edges_arcmin))
+        or theta_edges_arcmin[0] <= 0
+        or np.any(np.diff(theta_edges_arcmin) <= 0)
+    ):
+        raise ValueError(
+            f'theta_edges_arcmin in {filename} must be 1D, finite, positive and '
+            'increasing'
+        )
+    if not pair_sums_dict:
+        raise ValueError(
+            f'No sum_w_<probe>, sum_w2_<probe> arrays (probe = LL, GL, GG) found in '
+            f'{filename}'
+        )
+
+    expected_shape = (len(theta_edges_arcmin) - 1, zbins, zbins)
+    for key, sums in pair_sums_dict.items():
+        for name, arr in zip(PAIR_SUMS, sums, strict=True):
+            if arr.shape != expected_shape:
+                raise ValueError(
+                    f'{name}_{key} in {filename} has shape {arr.shape}, expected '
+                    f'(n_theta, zbins, zbins) = {expected_shape}'
+                )
+            if np.any(arr <= 0) or not np.all(np.isfinite(arr)):
+                raise ValueError(
+                    f'{name}_{key} in {filename} must be finite and positive'
+                )
+            # LL and GG are symmetric in (zi, zj), GL is not
+            # atol=0: the sums scale with the weights, can be arbitrarily small
+            if key in ('LL', 'GG') and not np.allclose(
+                arr, arr.transpose(0, 2, 1), rtol=1e-6, atol=0
+            ):
+                raise ValueError(
+                    f'{name}_{key} in {filename} must be symmetric in (zi, zj): '
+                    'please provide both triangles'
+                )
+
+    theta_edges_rad = np.deg2rad(theta_edges_arcmin / 60)
+    return theta_edges_rad, pair_sums_dict
+
+
+def _check_theta_range(theta_min, theta_max, theta_edges_in, what):
+    """Raise if [theta_min, theta_max] (the range needed by `what`) is not covered by
+    the pair-count edges theta_edges_in."""
+    theta_lo, theta_hi = theta_edges_in[0], theta_edges_in[-1]
+    # small tolerance, for edges computed in different ways (e.g. treecorr vs numpy)
+    rtol = 1e-8
+    if theta_min < theta_lo * (1 - rtol) or theta_max > theta_hi * (1 + rtol):
+        raise ValueError(
+            f'The pair counts cover theta = [{theta_lo:.6e}, {theta_hi:.6e}] rad, '
+            f'but the {what} needs '
+            f'[{theta_min:.6e}, {theta_max:.6e}] rad: please provide pair counts over '
+            'the full range'
+        )
+
+
+def rebin_pair_counts(
+    npair: np.ndarray, theta_edges_in: np.ndarray, theta_edges_out: np.ndarray
+) -> np.ndarray:
+    """An additive per-bin pair quantity (pair counts, or sums of pair weights) in
+    the (coarse) bins defined by theta_edges_out, from the (fine) ones defined by
+    theta_edges_in. Not for effective counts, which are not additive: use
+    rebin_effective_pair_counts.
+
+    The cumulative count N(<theta) is interpolated linearly in theta^2 between the
+    input edges, and differenced at the output edges. Fine bins entirely within a
+    coarse bin are therefore just summed, while a fine bin cut by a coarse edge is
+    split proportionally to the ring area on each side, as for a uniform field
+    (dN/dtheta ∝ theta). This is exact for the ideal counts, and for any counts if
+    the output edges are a subset of the input ones.
+    """
+    # check that the new outer bin edges fall inside the original (fine) range.
+    # extrapolation is not allowed.
+    _check_theta_range(
+        theta_edges_out[0], theta_edges_out[-1], theta_edges_in, 'theta binning'
+    )
+
+    cumsum = np.cumsum(npair, axis=0)  # take cumulative sum along the theta axis
+
+    # append a zero at the beginning, so that cumsum[i] = N(<theta_edges_in[i])
+    z_axis_shape = npair.shape[1:]  # npair.shape = (n_theta, zbins, zbins)
+    cumsum = np.concatenate([np.zeros((1, *z_axis_shape)), cumsum], axis=0)
+
+    # clip: the range check above allows a tiny tolerance beyond the input edges
+    # values outside the interval are clipped to the interval edges
+    theta2_out = np.clip(
+        theta_edges_out**2, theta_edges_in[0] ** 2, theta_edges_in[-1] ** 2
+    )
+
+    # interpolate in θ²:
+    # the analytical cumulative pair count is a linear function of θ²,
+    # so linear interpolation in θ² is a good choice
+    cumsum_out = interp1d(theta_edges_in**2, cumsum, axis=0, kind='linear')(theta2_out)
+
+    # switch back from cumulative counts to per-bin counts by differencing
+    return np.diff(cumsum_out, axis=0)
+
+
+def rebin_effective_pair_counts(
+    sum_w: np.ndarray,
+    sum_w2: np.ndarray,
+    theta_edges_in: np.ndarray,
+    theta_edges_out: np.ndarray,
+) -> np.ndarray:
+    """Effective pair counts in the (coarse) bins defined by theta_edges_out, from the
+    weight sums in the (fine) bins defined by theta_edges_in.
+
+    The two sums are rebinned separately (they are additive), and only then combined
+    into sum_w^2 / sum_w2. Summing the fine effective counts instead would
+    overestimate the coarse ones wherever the pair weights vary across the merged
+    fine bins (sum_i x_i^2 / y_i >= (sum_i x_i)^2 / sum_i y_i).
+    """
+    sum_w_out = rebin_pair_counts(sum_w, theta_edges_in, theta_edges_out)
+    sum_w2_out = rebin_pair_counts(sum_w2, theta_edges_in, theta_edges_out)
+    return sum_w_out**2 / sum_w2_out
+
+
+def dnpair_from_pair_counts(
+    npair: np.ndarray, theta_edges_in: np.ndarray, theta_out: np.ndarray
+) -> np.ndarray:
+    """dN/dtheta on theta_out from (fine) pair counts.
+
+    dN/dtheta is count / bin width, at the arithmetic bin centers (where it is exact
+    for the ideal counts), interpolated linearly in log-log, and extrapolated within
+    the outermost half bins. Interpolating in log-log keeps dN/dtheta positive (also
+    in the extrapolated half bins, where a linear extrapolation can turn negative),
+    and is still exact for the ideal dN/dtheta ∝ theta.
+
+    For weighted pairs, pass the effective counts of the fine bins, sum_w^2 / sum_w2:
+    the effective pair density (d sum_w / dtheta)^2 / (d sum_w2 / dtheta) is their
+    count / bin width, in the limit of fine bins.
+
+    Returns
+    -------
+    np.ndarray, shape (len(theta_out), zbins, zbins)
+    """
+
+    # check that the theta grid edges fall inside the original (fine) range.
+    # here extrapolation is allowed for the outermost half bins.
+    _check_theta_range(
+        np.min(theta_out), np.max(theta_out), theta_edges_in, 'COSEBIs theta grid'
+    )
+    # check positivity and finiteness of the input counts
+    if np.any(npair <= 0) or not np.all(np.isfinite(npair)):
+        raise ValueError('The pair counts must be finite and positive')
+
+    # y = dN/dθ ≈ npair / Δθ (bin average, assigned to the bin centers).
+    # Then take the log to perform linear interpolation in log-log space
+    theta_widths = np.diff(theta_edges_in)
+    theta_centers = 0.5 * (theta_edges_in[1:] + theta_edges_in[:-1])
+    log_dnpair = np.log(npair / theta_widths[:, None, None])
+    log_centers = np.log(theta_centers)
+    log_theta_out = np.log(theta_out)
+
+    # interpolate
+    log_result = interp1d(
+        log_centers, log_dnpair, axis=0, kind='linear', fill_value='extrapolate'
+    )(log_theta_out)
+
+    # move back to linear space
+    return np.exp(log_result)
+
+
+def warn_if_pair_counts_off(
+    npair_meas: np.ndarray, npair_ideal: np.ndarray, probe_key: str, rtol: float = 0.25
+) -> None:
+    """At the smallest theta, the measured counts should be close to the ideal ones
+    (the survey edges and holes matter little). A ratio of ~1/2 in the auto bins
+    signals unique-pair counts, instead of the expected ordered ones.
+    """
+    ratio = npair_meas[0] / npair_ideal[0]
+    if np.any(np.abs(ratio - 1) > rtol):
+        warnings.warn(
+            f'The measured {probe_key} pair counts differ by more than {rtol:.0%} from '
+            'the ideal ones at the smallest theta (measured/ideal ratio in '
+            f'[{ratio.min():.3f}, {ratio.max():.3f}]). Please check n_eff, the survey '
+            'area and the pair counts. Note that the auto bins must contain the '
+            'ordered counts (each pair counted twice), i.e. twice the output of a '
+            'single-catalogue treecorr run.',
+            stacklevel=2,
+        )
 
 
 # ! ==================== build Cl integrand for SVA and MIX covs =====================
@@ -159,6 +388,11 @@ def proj_cov_2d(
         )
 
     if integration_method == 'quad':
+        if ells_proj[0] <= 0:
+            raise ValueError(
+                'ells_proj must be strictly positive for quad: the covariance is '
+                'splined in log(ell)'
+            )
         ell_min = ells_proj[0]
         ell_max = ells_proj[-1]
 
@@ -171,29 +405,33 @@ def proj_cov_2d(
         cov_ell1ell2 = cov_hs_ng_4d.reshape(nbl, nbl, zpairs_flat)
         ell2_integral = np.zeros((nbl, zpairs_flat))
 
+        # the covariance is splined in log(ell), where it is smoother; the
+        # integration variable is still ell
+        log_ells_proj = np.log(ells_proj)
+
         # Inner integral (d\ell2)
         for i in range(nbl):
             # for each ell1, interpolate along ell2
             cov_ell1ell2_interp_func = make_interp_spline(
-                ells_proj, cov_ell1ell2[i], k=3, axis=0
+                log_ells_proj, cov_ell1ell2[i], k=3, axis=0
             )
 
             # define callable of ell2 as required by quad. note that the kernel,
             # which is the oscillatory part, is not interpolated!
             def ell2_integrand_func(ells_2, _interp=cov_ell1ell2_interp_func):
-                return ells_2 * kernel_2_func_of_ell(ells_2) * _interp(ells_2)
+                return ells_2 * kernel_2_func_of_ell(ells_2) * _interp(np.log(ells_2))
 
             # evaluate integral
             ell2_integral[i], _ = quad_vec(ell2_integrand_func, ell_min, ell_max)
 
         # now do the same along ell1: interpolate the result...
         ell2_integral_interp_func = make_interp_spline(
-            ells_proj, ell2_integral, k=3, axis=0
+            log_ells_proj, ell2_integral, k=3, axis=0
         )
 
         # define callable of ell1
         def ell1_integrand_func(ells_1, _interp=ell2_integral_interp_func):
-            return ells_1 * kernel_1_func_of_ell(ells_1) * _interp(ells_1)
+            return ells_1 * kernel_1_func_of_ell(ells_1) * _interp(np.log(ells_1))
 
         # integrate again
         outer_result, _ = quad_vec(ell1_integrand_func, ell_min, ell_max)
@@ -226,6 +464,83 @@ def proj_cov_2d(
     return cov_out
 
 
+def quad_projection_weights(
+    ells_proj: np.ndarray,
+    kernel_funcs: list[Callable[[float], float]],
+    epsrel: float = 1e-10,
+) -> np.ndarray:
+    r"""Weights that project a function sampled on ``ells_proj`` with quad_vec:
+
+        w[s, j] = \int d\ell \ell k(\ell; s) B_j(\ln \ell)
+
+    where B_j is the cubic spline (``make_interp_spline``) through the unit vector
+    e_j on ``log(ells_proj)``: the function is interpolated in log(ell), where it is
+    smoother (and where a geomspace grid is uniform), while the integral is still in
+    ell. Since the spline is linear in the data, f(\ell) = \sum_j B_j(\ln \ell) f_j,
+    and so
+
+        \int d\ell \ell k(\ell; s) f(\ell) = \sum_j w[s, j] f_j
+
+    for *any* f sampled on ``ells_proj``. The weights only depend on the kernels and
+    on the ell grid, so the expensive (oscillatory) integration is done once and
+    reused for every probe, zpair and covariance term.
+
+    Parameters
+    ----------
+    ells_proj : np.ndarray, shape (nbl,)
+        Multipoles at which the function to project is sampled; strictly increasing.
+    kernel_funcs : list of callables, length nbs
+        Projection kernels as functions of (scalar) ell, one per scale bin.
+    epsrel : float
+        Relative tolerance of quad_vec, which applies to the norm of the whole weight
+        vector. Tighter than the 1e-8 default so that the small weights get a good
+        relative accuracy too.
+
+    Returns
+    -------
+    np.ndarray, shape (nbs, nbl)
+    """
+    nbl = len(ells_proj)
+    if ells_proj[0] <= 0:
+        raise ValueError(
+            'ells_proj must be strictly positive: the spline basis is in log(ell)'
+        )
+    # evaluated at a single log(ell), returns (B_0, ..., B_{nbl-1})
+    spline_basis = make_interp_spline(np.log(ells_proj), np.eye(nbl), k=3, axis=0)
+
+    weights = np.zeros((len(kernel_funcs), nbl))
+    for s, kernel in enumerate(kernel_funcs):
+
+        def integrand(ell, kernel=kernel):
+            return ell * kernel(ell) * spline_basis(np.log(ell))
+
+        weights[s], _ = quad_vec(integrand, ells_proj[0], ells_proj[-1], epsrel=epsrel)
+
+    return weights
+
+
+def proj_cov_2d_with_weights(
+    cov_hs_ng_4d: np.ndarray, weights_1: np.ndarray, weights_2: np.ndarray
+) -> np.ndarray:
+    r"""Project a harmonic-space covariance with the weights from
+    ``quad_projection_weights``:
+
+        cov[s1, s2] = \sum_ij w_1[s1, i] w_2[s2, j] cov_hs(\ell_i, \ell_j)
+
+    Parameters
+    ----------
+    cov_hs_ng_4d : np.ndarray, shape (nbl, nbl, zpairs_ab, zpairs_cd)
+    weights_1, weights_2 : np.ndarray, shape (nbs, nbl)
+
+    Returns
+    -------
+    np.ndarray, shape (nbs, nbs, zpairs_ab, zpairs_cd)
+    """
+    return np.einsum(
+        'ai,bj,ijcd->abcd', weights_1, weights_2, cov_hs_ng_4d, optimize=True
+    )
+
+
 def proj_cov_2d_quad_all_scales(
     ells_proj: np.ndarray,
     cov_hs_ng_4d: np.ndarray,
@@ -237,27 +552,11 @@ def proj_cov_2d_quad_all_scales(
 
         cov[s1, s2] = \int d\ell_1 \ell_1 k_1(\ell_1; s1)
                       \int d\ell_2 \ell_2 k_2(\ell_2; s2) cov_hs(\ell_1, \ell_2)
-                      └──────────────── inner(\ell_1; s2) ────────────────┘
 
-    Calling ``proj_cov_2d`` once per (s1, s2) costs nbs^2 * (nbl + 1) adaptive
-    integrations. Here it costs nbs + 1, thanks to three observations:
-
-    1. the inner integral depends on s2 but not on s1, so it is computed once per s2
-       rather than once per (s1, s2);
-    2. quad_vec integrates vector-valued functions, so the loop over ell_1 in the
-       inner integral becomes a single integration of a vector with one entry per
-       (ell_1, zpair);
-    3. for the same reason, the outer integral is a single integration of a vector
-       with one entry per (s1, s2, zpair).
-
-    The (zpair_ab, zpair_cd) axes are flattened into a single zpair axis throughout.
-
-    Notes
-    -----
-    Batching changes where quad_vec subdivides the integration range, since it
-    refines on the norm of the whole output vector: the results agree with the
-    one-(s1, s2)-at-a-time version to within the quad_vec tolerance, but are not
-    bitwise identical.
+    ``proj_cov_2d`` interpolates cov_hs with a cubic spline in log(ell_2) and then the
+    inner integral in log(ell_1). Both splines are linear in the data, so the double
+    integral is exactly ``W_1 @ cov_hs @ W_2.T`` (for each zpair), with W the weights
+    from ``quad_projection_weights``.
 
     Parameters
     ----------
@@ -282,111 +581,13 @@ def proj_cov_2d_quad_all_scales(
     if len(kernel_1_funcs) != len(kernel_2_funcs):
         raise ValueError('kernel_1_funcs and kernel_2_funcs must have the same length')
 
-    zpairs_ab, zpairs_cd = cov_hs_ng_4d.shape[2], cov_hs_ng_4d.shape[3]
-    nbs = len(kernel_1_funcs)
-
-    # flatten the two zpair axes: (nbl, nbl, zpairs_ab, zpairs_cd) -> (nbl, nbl, zpairs)
-    cov_ell1ell2 = cov_hs_ng_4d.reshape(nbl, nbl, zpairs_ab * zpairs_cd)
-
-    # inner integral, over ell2. Shape (nbs, nbl, zpairs) = (s2, ell1, zpair)
-    inner = _quad_inner_integral_over_ell2(ells_proj, cov_ell1ell2, kernel_2_funcs)
-
-    # outer integral, over ell1. Shape (nbs, nbs, zpairs) = (s1, s2, zpair)
-    cov_out = _quad_outer_integral_over_ell1(ells_proj, inner, kernel_1_funcs)
-
-    return cov_out.reshape(nbs, nbs, zpairs_ab, zpairs_cd)
+    weights_1 = quad_projection_weights(ells_proj, kernel_1_funcs)
+    weights_2 = quad_projection_weights(ells_proj, kernel_2_funcs)
+    return proj_cov_2d_with_weights(cov_hs_ng_4d, weights_1, weights_2)
 
 
-def _quad_inner_integral_over_ell2(
-    ells_proj: np.ndarray,
-    cov_ell1ell2: np.ndarray,
-    kernel_2_funcs: list[Callable[[float], float]],
-) -> np.ndarray:
-    r"""For each scale bin s2, compute
-
-        inner(\ell_1; s2) = \int d\ell_2 \ell_2 k_2(\ell_2; s2) cov(\ell_1, \ell_2)
-
-    for all ell_1 and zpairs at once.
-
-    Parameters
-    ----------
-    ells_proj : np.ndarray, shape (nbl,)
-    cov_ell1ell2 : np.ndarray, shape (nbl, nbl, zpairs), axes (ell1, ell2, zpair)
-    kernel_2_funcs : list of callables, length nbs
-
-    Returns
-    -------
-    np.ndarray, shape (nbs, nbl, zpairs), axes (s2, ell1, zpair)
-    """
-    ell_min, ell_max = ells_proj[0], ells_proj[-1]
-
-    # Interpolate the covariance along ell2 (axis 1). Evaluated at a single ell2, the
-    # spline returns the whole (ell1, zpair) slice, shape (nbl, zpairs): this is what
-    # lets quad_vec integrate over ell2 for all ell1 at once.
-    # Only the covariance is interpolated: the oscillatory kernel is evaluated
-    # exactly at every point quad_vec asks for.
-    cov_spline_in_ell2 = make_interp_spline(ells_proj, cov_ell1ell2, k=3, axis=1)
-
-    # The loop over s2 is deliberately not batched like the outer integral: the
-    # vector here is already nbl times larger, and quad_vec keeps one copy of it per
-    # subinterval, so adding an s2 axis would multiply the memory by nbs.
-    inner = []
-    for kernel_2 in kernel_2_funcs:
-
-        def integrand(ell2, kernel_2=kernel_2):
-            return ell2 * kernel_2(ell2) * cov_spline_in_ell2(ell2)  # (nbl, zpairs)
-
-        integral, _ = quad_vec(integrand, ell_min, ell_max)
-        inner.append(integral)
-
-    return np.stack(inner, axis=0)
-
-
-def _quad_outer_integral_over_ell1(
-    ells_proj: np.ndarray,
-    inner: np.ndarray,
-    kernel_1_funcs: list[Callable[[float], float]],
-    epsrel: float = 1e-10,
-) -> np.ndarray:
-    r"""For all scale-bin pairs (s1, s2) at once, compute
-
-        cov(s1, s2) = \int d\ell_1 \ell_1 k_1(\ell_1; s1) inner(\ell_1; s2)
-
-    Parameters
-    ----------
-    ells_proj : np.ndarray, shape (nbl,)
-    inner : np.ndarray, shape (nbs, nbl, zpairs), axes (s2, ell1, zpair)
-        Output of ``_quad_inner_integral_over_ell2``.
-    kernel_1_funcs : list of callables, length nbs
-    epsrel : float
-        Relative tolerance of quad_vec. Tighter than its 1e-8 default because it
-        applies to the norm of the whole (s1, s2, zpair) vector, so the entries much
-        smaller than the largest one (e.g. the large-theta bins, down to ~1e-6 of the
-        maximum) would otherwise get a correspondingly poorer relative accuracy.
-        With 1e-10 they are at least as accurate as with one integration per (s1, s2)
-        at the default tolerance, for ~25% more integrand evaluations.
-
-    Returns
-    -------
-    np.ndarray, shape (nbs, nbs, zpairs), axes (s1, s2, zpair)
-    """
-    ell_min, ell_max = ells_proj[0], ells_proj[-1]
-
-    # Interpolate the inner integral along ell1 (axis 1). Evaluated at a single ell1,
-    # the spline returns shape (nbs, zpairs), i.e. every (s2, zpair).
-    inner_spline_in_ell1 = make_interp_spline(ells_proj, inner, k=3, axis=1)
-
-    def integrand(ell1):
-        # all the s1 kernels at this ell1, shape (nbs,)
-        kernels_1 = np.array([kernel_1(ell1) for kernel_1 in kernel_1_funcs])
-        # inner integral at this ell1, shape (nbs, zpairs)
-        inner_at_ell1 = inner_spline_in_ell1(ell1)
-
-        # broadcast to (s1, s2, zpair)
-        return ell1 * kernels_1[:, None, None] * inner_at_ell1[None, :, :]
-
-    cov_out, _ = quad_vec(integrand, ell_min, ell_max, epsrel=epsrel)
-    return cov_out
+def get_delta_tomo(probe_a_ix: int, probe_b_ix: int, zbins: int) -> np.ndarray:
+    return np.eye(zbins) if probe_a_ix == probe_b_ix else np.zeros((zbins, zbins))
 
 
 class CovarianceProjector:
@@ -455,6 +656,10 @@ class CovarianceProjector:
         self.n_jobs = cfg['misc']['num_threads']
         self.n_probes_hs = 2
 
+        # quad NG projection weights, one (nbs, nbl) array per Bessel order mu;
+        # filled on first use by proj_ng_quad
+        self.quad_weights = {}
+
         # both real space and COSEBIs covariances are becessarily split into
         # sva, sn and mix
         base_terms = pvt_cfg['req_terms']
@@ -463,6 +668,7 @@ class CovarianceProjector:
 
         self._set_terms_toloop()
         self._set_neff_and_sigma_eps()
+        self._set_pair_counts()
 
         self.cov_shape_6d = (
             self.nbs,
@@ -491,6 +697,29 @@ class CovarianceProjector:
         # excluded), while the SN term is built analytically from sigma_eps_i and n_eff:
         # it needs this flag to be switched off consistently
         self.include_sampling_noise = self.cfg['covariance']['include_sampling_noise']
+
+    def _set_pair_counts(self):
+        """Pair counts for the SN term: 'analytic' (ideal, from n_eff and the survey
+        area) or 'from_input' (measured, read from file)."""
+        self.pair_counts = self.cfg['covariance']['pair_counts']
+        self.pc_theta_edges_rad, self.pc_pair_sums_dict = None, None
+        if (
+            self.pair_counts == 'from_input'
+            and self.cfg['covariance']['include_sampling_noise']
+        ):
+            self.pc_theta_edges_rad, self.pc_pair_sums_dict = load_pair_counts(
+                self.cfg['covariance']['pair_counts_filename'], self.zbins
+            )
+
+    def _get_measured_pair_sums(self, probe_hs: str) -> tuple[np.ndarray, np.ndarray]:
+        """Measured pair weight sums (sum_w, sum_w2) for the harmonic-space probe
+        ('LL', 'GL', 'GG'), on the file's theta grid."""
+        if probe_hs not in self.pc_pair_sums_dict:
+            raise KeyError(
+                f'sum_w_{probe_hs} and sum_w2_{probe_hs} are needed for the SN term, '
+                f'but they are not in {self.cfg["covariance"]["pair_counts_filename"]}'
+            )
+        return self.pc_pair_sums_dict[probe_hs]
 
     def proj_mix_sva_simps_vectorized(
         self,
@@ -651,8 +880,9 @@ class CovarianceProjector:
     ) -> np.ndarray:
         """Project a harmonic-space non-Gaussian covariance block with quad_vec.
 
-        Builds the projection kernels for every scale bin and calls
-        ``proj_cov_2d_quad_all_scales``.
+        Same result as ``proj_cov_2d_quad_all_scales``, but the projection weights
+        (the expensive part) are computed once per Bessel order and reused for all
+        the probe blocks and covariance terms.
 
         Parameters
         ----------
@@ -673,17 +903,21 @@ class CovarianceProjector:
                 f'got obs_space={self.obs_space!r}. Use simps instead.'
             )
 
-        def kernels_for_all_scale_bins(order):
-            return [
-                self.get_projection_kernel_func_of_ell(
-                    scale_ix=s, obs_space=self.obs_space, mu=order, kernel_func_kw={}
+        for order in (mu, nu):
+            if order not in self.quad_weights:
+                kernel_funcs = [
+                    self.get_projection_kernel_func_of_ell(
+                        scale_ix=s,
+                        obs_space=self.obs_space,
+                        mu=order,
+                        kernel_func_kw={},
+                    )
+                    for s in range(self.nbs)
+                ]
+                self.quad_weights[order] = quad_projection_weights(
+                    self.ells_proj_ng, kernel_funcs
                 )
-                for s in range(self.nbs)
-            ]
 
-        return proj_cov_2d_quad_all_scales(
-            ells_proj=self.ells_proj_ng,
-            cov_hs_ng_4d=cov_hs_ng_4d,
-            kernel_1_funcs=kernels_for_all_scale_bins(mu),
-            kernel_2_funcs=kernels_for_all_scale_bins(nu),
+        return proj_cov_2d_with_weights(
+            cov_hs_ng_4d, self.quad_weights[mu], self.quad_weights[nu]
         )

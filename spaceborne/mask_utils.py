@@ -39,6 +39,18 @@ def get_footprint_cl_abcd_dicts(
     return footp_cl_abcd_dict, footp_cl_norm_abcd_dict
 
 
+def map_unique_windows(func, cl_norm_dict: dict) -> dict:
+    """Call ``func`` once, on the stack of the distinct window spectra in
+    ``cl_norm_dict`` (probe pair -> spectrum), and map its outputs, one per spectrum,
+    back to the probe pairs."""
+    probe_pairs = list(cl_norm_dict)
+    cls_unique, inverse = np.unique(
+        np.stack([cl_norm_dict[pp] for pp in probe_pairs]), axis=0, return_inverse=True
+    )
+    outputs = func(cls_unique)
+    return {pp: outputs[i] for pp, i in zip(probe_pairs, inverse.ravel(), strict=True)}
+
+
 def check_footprint_cl_band_limit(
     ells: np.ndarray,
     cls: np.ndarray,

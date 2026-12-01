@@ -749,14 +749,8 @@ fsky_max_abcd_dict, amax_abcd_dict = mask_utils.get_fsky_abcd_dict(
 # this will be used to normalise the SSC and cNG
 ccl_obj.fsky_max_abcd_dict = fsky_max_abcd_dict
 
-_keys = list(footp_cl_norm_abcd_dict)
-_ref = footp_cl_norm_abcd_dict[_keys[0]][1]
-_fref = fsky_max_abcd_dict[_keys[0]]
-same_ftp = all(
-    np.array_equal(footp_cl_norm_abcd_dict[k][1], _ref)
-    and fsky_max_abcd_dict[k] == _fref
-    for k in _keys
-)
+# normalised SSC window spectra only (drop the ells), input to sigma2_b
+footp_cl_norm_dict = {k: cl for k, (_, cl) in footp_cl_norm_abcd_dict.items()}
 
 
 # ! ===================================== n(z) =========================================
@@ -1442,20 +1436,8 @@ if cov_terms_and_codes['SSC'] == 'Spaceborne':
 
     cov_ssc_obj = cov_ssc.SpaceborneSSC(cfg, pvt_cfg, ccl_obj, z_grid)
 
-    sigma2_b_dict = {}
     with sl.timer('\nComputing survey covariance...'):
-        for i, probe_abcd in enumerate(unique_probe_combs_hs):
-            probe_ab, probe_cd = sl.split_probe_name(probe_abcd, space='harmonic')
-            if same_ftp and i > 0:
-                # if all probes are the same, I can just copy the first result
-                pab, pcd = sl.split_probe_name(
-                    unique_probe_combs_hs[0], space='harmonic'
-                )
-                sigma2_b_dict[probe_ab, probe_cd] = sigma2_b_dict[pab, pcd]
-            else:
-                sigma2_b_dict[probe_ab, probe_cd] = cov_ssc_obj.sigma2_b_func(
-                    cl_footp_norm_abcd=footp_cl_norm_abcd_dict[probe_ab, probe_cd][1]
-                )
+        sigma2_b_dict = cov_ssc_obj.sigma2_b_func(footp_cl_norm_dict)
 
     cov_ssc_obj.compute_ssc(
         d2CLL_dVddeltab_4d=d2CLL_dVddeltab,
@@ -1474,19 +1456,17 @@ if compute_ccl_ssc:
     # one used in the trispectrum, but from my tests is should be
     # zmin_s2b < zmin_s2b_trisp and zmax_s2b =< zmax_s2b_trisp.
     # if zmin=0 it looks like I can have zmin_s2b = zmin_s2b_trisp
-    sigma2_b_tpl_dict = {}
-    for i, probe_abcd in enumerate(unique_probe_combs_hs):
-        probe_ab, probe_cd = sl.split_probe_name(probe_abcd, space='harmonic')
-        if same_ftp and i > 0:
-            # if all probes are the same, I can just copy the first result
-            pab, pcd = sl.split_probe_name(unique_probe_combs_hs[0], space='harmonic')
-            sigma2_b_tpl_dict[probe_ab, probe_cd] = sigma2_b_tpl_dict[pab, pcd]
-        else:
-            sigma2_b_tpl_dict[probe_ab, probe_cd] = ccl_obj.sigma2_b_func(
+    # identical window spectra are computed once
+    ccl_obj.sigma2_b_tpl_dict = mask_utils.map_unique_windows(
+        lambda cls: [
+            ccl_obj.sigma2_b_func(
                 z_grid=z_default_grid_ccl,  # TODO can I not just pass z_grid here?
-                cl_footp_norm_abcd=footp_cl_norm_abcd_dict[probe_ab, probe_cd][1],
+                cl_footp_norm_abcd=cl,
             )
-    ccl_obj.sigma2_b_tpl_dict = sigma2_b_tpl_dict
+            for cl in cls
+        ],
+        footp_cl_norm_dict,
+    )
 
 
 if compute_ccl_ssc or compute_ccl_cng:

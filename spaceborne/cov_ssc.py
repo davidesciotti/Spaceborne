@@ -4,11 +4,12 @@ import jax.numpy as jnp
 import numpy as np
 import pyccl as ccl
 from jax import jit
+from joblib import Parallel, delayed
 from scipy.fft import rfft
 from scipy.integrate import simpson as simps
 from scipy.interpolate import RectBivariateSpline
 
-from spaceborne import cosmo_lib
+from spaceborne import cosmo_lib, mask_utils
 from spaceborne import cov_dict as cd
 from spaceborne import sb_lib as sl
 
@@ -78,6 +79,21 @@ def interp_uniform(x: np.ndarray, dx: float, y: np.ndarray) -> np.ndarray:
     return y[idx] * (1 - frac) + y[idx + 1] * frac
 
 
+def _shape_term_row(
+    i: int,
+    chi: np.ndarray,
+    cos_theta: np.ndarray,
+    theta_weights: np.ndarray,
+    dr: float,
+    xi: np.ndarray,
+) -> np.ndarray:
+    """Upper-triangle row ``shape_term[i, i:]`` of the sigma2_b mask-shape term, for
+    each column (window) of ``theta_weights``."""
+    chi_i, chi_j = chi[i], chi[i:, None]
+    r = np.sqrt(np.maximum(chi_i**2 + chi_j**2 - 2 * chi_i * chi_j * cos_theta, 0))
+    return interp_uniform(r, dr, xi) @ theta_weights
+
+
 def sigma2_z1z2(
     z_grid: np.ndarray,
     k_min: float,
@@ -88,6 +104,7 @@ def sigma2_z1z2(
     nk_fft: int = 2**21,
     fft_pad: int = 8,
     n_z_coarse: int = 600,
+    n_jobs: int = 1,
 ) -> np.ndarray:
     r"""Variance of the background density mode in the survey, sigma^2_b(z1, z2).
 
@@ -110,8 +127,20 @@ def sigma2_z1z2(
     - the mask-shape term has an integrand vanishing at mu = 1, so it is smooth in
       (z1, z2): it is evaluated on ``n_z_coarse`` log-spaced redshifts and
       spline-interpolated onto ``z_grid``.
+
+    ``cl_footp_norm`` is one window spectrum, shape ``(n_ell,)``, or a stack of them,
+    shape ``(n_win, n_ell)``, giving an output of shape ``(n_z, n_z)`` or
+    ``(n_win, n_z, n_z)``. The window enters only through the monopole amplitude
+    W(1) and the angular quadrature weights, so a stack costs about as much as a
+    single window.
+
+    The rows of the mask-shape term are computed on ``n_jobs`` threads; each holds
+    temporaries of size ~ ``n_z_coarse`` x (number of angular nodes, ~8 ell_max_mask).
     """
     z_grid = np.atleast_1d(z_grid)
+    single_window = np.ndim(cl_footp_norm) == 1
+    cls = np.atleast_2d(cl_footp_norm)  # (n_win, n_ell)
+    n_win = cls.shape[0]
     chi = ccl.comoving_radial_distance(cosmo_ccl, cosmo_lib.z_to_a(z_grid))
     growth = ccl.growth_factor(cosmo_ccl, cosmo_lib.z_to_a(z_grid))
     assert np.all(chi > 0), 'sigma2_b requires z > 0'
@@ -120,18 +149,18 @@ def sigma2_z1z2(
         cosmo_ccl, k_min, k_max, r_max=2 * chi.max(), nk_fft=nk_fft, fft_pad=fft_pad
     )
 
-    # * monopole term, without growth factors, using
+    # * monopole term per unit W(1), without growth factors, using
     # * \int dk k^2 P j0(k chi1) j0(k chi2)
     # *   = [C(|chi1 - chi2|) - C(chi1 + chi2)] / (2 chi1 chi2)
     # * (upper triangle, filled row by row to limit memory usage)
-    w_mu_1 = np.sum(cl_footp_norm)
-    sigma2 = np.zeros((chi.size, chi.size))
+    w_mu_1 = cls.sum(axis=1)
+    monopole = np.zeros((chi.size, chi.size))
     for i, chi_i in enumerate(chi):
         chi_j = chi[i:]
-        sigma2[i, i:] = interp_uniform(np.abs(chi_j - chi_i), dr, cos_transform)
-        sigma2[i, i:] -= interp_uniform(chi_i + chi_j, dr, cos_transform)
-        sigma2[i, i:] *= w_mu_1 / (np.pi * chi_i * chi_j)
-    sigma2 += np.triu(sigma2, 1).T
+        monopole[i, i:] = interp_uniform(np.abs(chi_j - chi_i), dr, cos_transform)
+        monopole[i, i:] -= interp_uniform(chi_i + chi_j, dr, cos_transform)
+        monopole[i, i:] /= np.pi * chi_i * chi_j
+    monopole += np.triu(monopole, 1).T
 
     # * mask-shape term
     if z_grid.size <= n_z_coarse:
@@ -148,31 +177,44 @@ def sigma2_z1z2(
         np.concatenate(
             [
                 np.geomspace(1e-6, 1e-1, 1000),
-                np.linspace(0, np.pi, 8 * max(cl_footp_norm.size, 512) + 1),
+                np.linspace(0, np.pi, 8 * max(cls.shape[1], 512) + 1),
             ]
         )
     )
     cos_theta = np.cos(theta)
-    w_mu = np.polynomial.legendre.legval(cos_theta, cl_footp_norm)
-    theta_weights = np.zeros(theta.size)
-    theta_weights[1:] += np.diff(theta) / 2
-    theta_weights[:-1] += np.diff(theta) / 2
-    theta_weights *= (w_mu - w_mu_1) * np.sin(theta)
+    w_mu = np.polynomial.legendre.legval(cos_theta, cls.T)  # (n_win, n_theta)
+    trapz_weights = np.zeros(theta.size)
+    trapz_weights[1:] += np.diff(theta) / 2
+    trapz_weights[:-1] += np.diff(theta) / 2
+    # (n_theta, n_win)
+    theta_weights = (trapz_weights * np.sin(theta))[:, None] * (w_mu.T - w_mu_1)
 
-    shape_term = np.zeros((z_coarse.size, z_coarse.size))
-    for i, chi_i in enumerate(chi_coarse):
-        chi_j = chi_coarse[i:, None]
-        r = np.sqrt(np.maximum(chi_i**2 + chi_j**2 - 2 * chi_i * chi_j * cos_theta, 0))
-        shape_term[i, i:] = interp_uniform(r, dr, xi) @ theta_weights
-    shape_term += np.triu(shape_term, 1).T
+    # threads, not processes: numpy releases the GIL here and nothing is copied
+    rows = Parallel(n_jobs=n_jobs, backend='threading')(
+        delayed(_shape_term_row)(i, chi_coarse, cos_theta, theta_weights, dr, xi)
+        for i in range(z_coarse.size)
+    )
+    shape_term = np.zeros((n_win, z_coarse.size, z_coarse.size))
+    for i, row in enumerate(rows):
+        shape_term[:, i, i:] = row.T
+    shape_term += np.triu(shape_term, 1).transpose(0, 2, 1)
     shape_term *= 2 * np.pi
 
-    if z_coarse is not z_grid:
-        shape_term = RectBivariateSpline(z_coarse, z_coarse, shape_term)(z_grid, z_grid)
+    # * sum of the two terms, with growth factors, in place to limit memory usage.
+    # * (D1 D2 as one symmetric matrix, so that sigma2 stays exactly symmetric)
+    growth_outer = np.outer(growth, growth)
+    monopole *= growth_outer
+    sigma2 = np.empty((n_win, z_grid.size, z_grid.size))
+    for w in range(n_win):
+        shape_term_w = shape_term[w]
+        if z_coarse is not z_grid:
+            spline = RectBivariateSpline(z_coarse, z_coarse, shape_term_w)
+            shape_term_w = spline(z_grid, z_grid)
+        shape_term_w *= growth_outer
+        np.multiply(monopole, w_mu_1[w], out=sigma2[w])
+        sigma2[w] += shape_term_w
 
-    sigma2 += shape_term
-    sigma2 *= np.outer(growth, growth)
-    return sigma2
+    return sigma2[0] if single_window else sigma2
 
 
 @jit
@@ -240,6 +282,7 @@ class SpaceborneSSC:
         self.ccl_obj = ccl_obj
         self.k_min = 10 ** cfg['precision']['log10_k_min']
         self.k_max = 10 ** cfg['precision']['log10_k_max']
+        self.n_jobs = cfg['misc']['num_threads']
 
         # set some useful attributes
         if self.use_th_approx:
@@ -269,27 +312,35 @@ class SpaceborneSSC:
         dims = ['4d']
         self.cov_dict = cd.create_cov_dict(req_terms, _req_probe_combs_2d, dims=dims)
 
-    def sigma2_b_func(self, cl_footp_norm_abcd: np.ndarray) -> np.ndarray:
+    def sigma2_b_func(self, cl_footp_norm_dict: dict) -> dict:
         """sigma2_b(z) with the TH approximation (from CCL), sigma2_b(z1, z2)
-        otherwise.
+        otherwise, for each probe pair in ``cl_footp_norm_dict`` (probe pair ->
+        normalised window spectrum). Identical window spectra are computed once.
         """
-        if self.use_th_approx:
-            a_grid, sigma2_b = self.ccl_obj.sigma2_b_func(
-                z_grid=self.z_grid, cl_footp_norm_abcd=cl_footp_norm_abcd
-            )
-            # CCL works with increasing a, i.e. decreasing z
-            np.testing.assert_allclose(
-                self.z_grid, cosmo_lib.a_to_z(a_grid)[::-1], atol=0, rtol=1e-8
-            )
-            return sigma2_b[::-1]
 
-        return sigma2_z1z2(
-            z_grid=self.z_grid,
-            k_min=self.k_min,
-            k_max=self.k_max,
-            cosmo_ccl=self.ccl_obj.cosmo_ccl,
-            cl_footp_norm=cl_footp_norm_abcd,
+        def sigma2_b_stack(cls: np.ndarray):
+            if self.use_th_approx:
+                return [self._sigma2_b_th_approx(cl) for cl in cls]
+            return sigma2_z1z2(
+                z_grid=self.z_grid,
+                k_min=self.k_min,
+                k_max=self.k_max,
+                cosmo_ccl=self.ccl_obj.cosmo_ccl,
+                cl_footp_norm=cls,
+                n_jobs=self.n_jobs,
+            )
+
+        return mask_utils.map_unique_windows(sigma2_b_stack, cl_footp_norm_dict)
+
+    def _sigma2_b_th_approx(self, cl_footp_norm: np.ndarray) -> np.ndarray:
+        a_grid, sigma2_b = self.ccl_obj.sigma2_b_func(
+            z_grid=self.z_grid, cl_footp_norm_abcd=cl_footp_norm
         )
+        # CCL works with increasing a, i.e. decreasing z
+        np.testing.assert_allclose(
+            self.z_grid, cosmo_lib.a_to_z(a_grid)[::-1], atol=0, rtol=1e-8
+        )
+        return sigma2_b[::-1]
 
     def set_ssc_integral_prefactor(self):
         self.cl_integral_prefactor = cosmo_lib.cl_integral_prefactor(

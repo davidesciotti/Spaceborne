@@ -32,7 +32,7 @@ import pytest
 from scipy.integrate import simpson
 from scipy.special import spherical_jn
 
-from spaceborne import cosmo_lib, cov_ssc
+from spaceborne import cosmo_lib, cov_ssc, mask_utils
 
 
 @pytest.fixture
@@ -246,6 +246,59 @@ class TestSigma2Z1Z2:
         )
         # empirically ~1e-2; 2e-2 leaves a ~2x margin
         assert _max_scaled_abs_diff(interp, direct) < 2e-2
+
+    @pytest.fixture
+    def window_stack(self):
+        """Three synthetic window spectra with the full-sky monopole."""
+        rng = np.random.default_rng(11)
+        cls = rng.uniform(0, 0.3, size=(3, 15)) / (4 * np.pi)
+        cls[:, 0] = 1 / (4 * np.pi)
+        return cls
+
+    @pytest.mark.parametrize('n_z_coarse', [10**6, 40])
+    def test_stacked_windows_match_single_calls(self, cosmo, window_stack, n_z_coarse):
+        """A stack of window spectra gives, window by window, the single-window
+        result, on both the direct and the coarse-grid + spline paths."""
+        z_grid = np.linspace(0.05, 2, 60)
+        kw = {'nk_fft': NK_FFT_TEST, 'n_z_coarse': n_z_coarse}
+
+        stacked = cov_ssc.sigma2_z1z2(z_grid, K_MIN, K_MAX, cosmo, window_stack, **kw)
+        assert stacked.shape == (3, z_grid.size, z_grid.size)
+        for cl, out in zip(window_stack, stacked, strict=True):
+            single = cov_ssc.sigma2_z1z2(z_grid, K_MIN, K_MAX, cosmo, cl, **kw)
+            # rounding only (matrix-matrix vs matrix-vector products)
+            assert _max_scaled_abs_diff(out, single) < 1e-12
+
+    def test_parallel_matches_serial(self, cosmo, window_stack):
+        """The threaded mask-shape term is bit-identical to the serial one."""
+        z_grid = np.linspace(0.05, 2, 30)
+        kw = {'nk_fft': NK_FFT_TEST}
+        serial = cov_ssc.sigma2_z1z2(
+            z_grid, K_MIN, K_MAX, cosmo, window_stack, n_jobs=1, **kw
+        )
+        threaded = cov_ssc.sigma2_z1z2(
+            z_grid, K_MIN, K_MAX, cosmo, window_stack, n_jobs=4, **kw
+        )
+        np.testing.assert_array_equal(serial, threaded)
+
+
+def test_map_unique_windows():
+    """func is called once, on the distinct spectra, and its outputs are mapped back
+    to every probe pair with that spectrum."""
+    a, b = np.array([1.0, 0.5, 0.2]), np.array([1.0, 0.4, 0.2])
+    cl_dict = {('LL', 'LL'): a, ('LL', 'GL'): a.copy(), ('GG', 'GG'): b}
+    calls = []
+
+    def func(cls):
+        calls.append(cls)
+        return [2 * cl for cl in cls]
+
+    out = mask_utils.map_unique_windows(func, cl_dict)
+
+    assert len(calls) == 1
+    assert calls[0].shape == (2, 3)
+    for probe_pair, cl in cl_dict.items():
+        np.testing.assert_array_equal(out[probe_pair], 2 * cl)
 
 
 # ----------------------------------------------------------------------------- #

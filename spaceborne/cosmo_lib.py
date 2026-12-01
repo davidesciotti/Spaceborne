@@ -9,18 +9,6 @@ from scipy.integrate import simpson as simps
 from spaceborne import constants
 from spaceborne import sb_lib as sl
 
-# ! prefactor for limber and curved-sky corrections
-# prefactor = np.array(
-#     [np.sqrt(math.factorial(int(ell) + 2) / math.factorial(int(ell) - 2)) * \
-# (2 / (2 * ell + 1)) ** 2
-#      for ell in ell_grid])
-
-# prefactor = prefactor.reshape((-1, 1, 1))
-
-# if divide_cls_by_prefactor:
-#     cl_LL_3D /= prefactor ** 2
-#     cl_GL_3D /= prefactor
-
 
 c = constants.SPEED_OF_LIGHT
 
@@ -332,7 +320,6 @@ def get_omega_k0(omega_m0, omega_lambda0):
     return omega_k0
 
 
-
 def get_mass_split(extra_pars: dict):
     """Map camb's num_massive_neutrinos to CCL's mass_split ('single' if unset)."""
     mass_split_dict = {1: 'single', 3: 'equal'}
@@ -355,7 +342,7 @@ def instantiate_cosmo_ccl_obj(fiducial_pars: dict, extra_pars: dict):
     extra_pars = {"camb": {"halofit_version": "mead2020_feedback",
                                  "HMCode_logT_AGN": 7.75}}
     """
-    
+
     # flatten the dictionary if it's nested
     fiducial_pars = sl.flatten_dict(fiducial_pars)
 
@@ -376,9 +363,7 @@ def instantiate_cosmo_ccl_obj(fiducial_pars: dict, extra_pars: dict):
         mass_split=mass_split,
     )['Omega_nu_mass']
 
-    omega_cdm0 = (
-        fiducial_pars['Omega_m0'] - fiducial_pars['Omega_b0'] - omega_nu0
-    )
+    omega_cdm0 = fiducial_pars['Omega_m0'] - fiducial_pars['Omega_b0'] - omega_nu0
 
     cosmo_ccl = ccl.Cosmology(
         Omega_c=omega_cdm0,

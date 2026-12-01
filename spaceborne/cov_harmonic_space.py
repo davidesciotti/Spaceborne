@@ -457,25 +457,6 @@ class CovHarmonicSpace:
                     f'mcm {k} has wrong shape {mcm.shape}, expected {expected_shape}'
                 )
 
-            # cov_WL_ssc_6d = cov_partial_sky.couple_cov_6d(
-            #     mcm_3x2pt_arr[0, 0], cov_WL_ssc_6d, mcm_3x2pt_arr[0, 0].T
-            # )
-            # cov_WL_cng_6d = cov_partial_sky.couple_cov_6d(
-            #     mcm_3x2pt_arr[0, 0], cov_WL_cng_6d, mcm_3x2pt_arr[0, 0].T
-            # )
-            # cov_GC_ssc_6d = cov_partial_sky.couple_cov_6d(
-            #     mcm_3x2pt_arr[1, 1], cov_GC_ssc_6d, mcm_3x2pt_arr[1, 1].T
-            # )
-            # cov_GC_cng_6d = cov_partial_sky.couple_cov_6d(
-            #     mcm_3x2pt_arr[1, 1], cov_GC_cng_6d, mcm_3x2pt_arr[1, 1].T
-            # )
-            # cov_XC_ssc_6d = cov_partial_sky.couple_cov_6d(
-            #     mcm_3x2pt_arr[1, 0], cov_XC_ssc_6d, mcm_3x2pt_arr[1, 0].T
-            # )
-            # cov_XC_cng_6d = cov_partial_sky.couple_cov_6d(
-            #     mcm_3x2pt_arr[1, 0], cov_XC_cng_6d, mcm_3x2pt_arr[1, 0].T
-            # )
-
             for ng_term in ['ssc', 'cng']:
                 if ng_term not in self.cov_dict:
                     continue

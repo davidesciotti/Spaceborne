@@ -196,7 +196,6 @@ def _ccl_cov_cng(env, tracer1, tracer2, tracer3, tracer4):
         tracer4=tracer4,
         ell2=env['ell'],
         fsky=1.0,
-        integration_method='qag_quad',
     )
 
 
@@ -230,7 +229,6 @@ def _check_diagonal_same_pair_ratio(env):
         sigma2_b_tpl=None,
         ind_AB=ind,
         ind_CD=ind,
-        integration_method='qag_quad',
         symmetrize_zpairs=True,
     )
     ratio = cov[1, 0, 0, 0] / cov[0, 1, 0, 0]
@@ -264,7 +262,6 @@ def _check_diagonal_cross_pair(env):
         sigma2_b_tpl=None,
         ind_AB=ind,
         ind_CD=ind,
-        integration_method='qag_quad',
         symmetrize_zpairs=True,
     )
 
@@ -301,7 +298,6 @@ def _check_offdiagonal(env):
         sigma2_b_tpl=None,
         ind_AB=ind,
         ind_CD=ind,
-        integration_method='qag_quad',
         symmetrize_zpairs=False,
     )
 
@@ -347,7 +343,7 @@ class TestNgCovProbeBlockEllOrientation:
 @pytest.fixture
 def per_bin_env():
     """Minimal CCLInterface (2 Gaussian lens/source bins) able to run
-    set_kernel_obj, without instantiating the full class."""
+    set_wf_objs, without instantiating the full class."""
     zbins = 2
     z = np.linspace(0.001, 2.0, 400)
     nz_2d = np.column_stack([_gauss_nz(z, z0) for z0 in (0.4, 0.9)])
@@ -402,7 +398,7 @@ class TestPerBinBias:
         obj, z, ell = per_bin_env['obj'], per_bin_env['z'], per_bin_env['ell']
         obj.mag_bias_tuple = None
         obj.set_gal_bias_tuple_per_bin(z, self.gal_bias)
-        obj.set_kernel_obj(has_rsd=False, n_samples_wf=256)
+        obj.set_wf_objs(has_rsd=False, n_samples_wf=256)
 
         cosmo = obj.cosmo_ccl
         for zi in range(2):
@@ -423,7 +419,7 @@ class TestPerBinBias:
         obj, z, ell = per_bin_env['obj'], per_bin_env['z'], per_bin_env['ell']
         obj.set_gal_bias_tuple_per_bin(z, self.gal_bias)
         obj.set_mag_bias_tuple_per_bin(z, self.mag_bias)
-        obj.set_kernel_obj(has_rsd=False, n_samples_wf=256)
+        obj.set_wf_objs(has_rsd=False, n_samples_wf=256)
 
         cosmo = obj.cosmo_ccl
         for zi in range(2):

@@ -300,6 +300,25 @@ covariance:
   # in the Gaussian covariance
   include_sampling_noise: True # Type: bool
 
+  # Number of galaxy pairs per angular bin entering the sampling noise (SN) term of the
+  # 2PCF and COSEBIs covariance. Not used in harmonic space.
+  # Options:
+  # - 'analytic': ideal pair counts 
+  # - 'from_input': pair counts measured on the data, read from 'pair_counts_filename'.
+  pair_counts: analytic # Type: str.
+
+  # Path to .npz file with the measured pair counts. It must contain the following keys and shapes:
+  # - 'theta_edges_arcmin': shape (n_theta + 1,)
+  # - 'sum_w_<probe>', 'sum_w2_<probe>' for probe = LL, GL, GG: shape (n_theta, zbins, zbins),
+  #   only for the requested probes.
+  # These are, per theta bin, the sums over the pairs of the weight products,
+  # sum_w = sum w_a w_b, and of their squares, sum_w2 = sum (w_a w_b)^2. 
+  # The effective pair count is sum_w^2 / sum_w2. 
+  # The sums must be:
+  # - ordered (each pair counted twice) in the auto bins.
+  # - measured on a fine theta grid, covering the 2PCF and COSEBIs theta ranges
+  pair_counts_filename: null # Type: str | None
+
   # ==================================== SSC cov =======================================
   # Which method to use for the computation of the response of the power spectra to a
   # background density fluctuation, needed for the SSC term.
@@ -358,18 +377,6 @@ covariance:
   save_nmt_wsp_to_cache: False # Type: bool. Whether to save the NaMaster workspaces to the cache (the files can be heavy).
   load_cached_nmt_workspaces: False # Type: bool. Whether to load the NaMaster workspaces from the cache, if they have already been computed.
 
-PyCCL:
-  # (from CCL docs): integration method to be used for the Limber integrals.
-  # Options:
-  # - 'qag_quad' (GSL's qag method backed up by quad when it fails)
-  # - 'spline' (the integrand is splined and then integrated analytically).
-  # [Note] The former could give errors.
-  cov_integration_method: qag_quad # Type: str
-
-  # Whether or not to use the default k and a grids used in CCL.
-  # Setting this to True will make the computation of the cNG trispectrum slower
-  use_default_k_a_grids: False # Type: bool.
-
 ensemble_covariance:
   nreal: 10000 # Type: int. Number of realizations for the ensemble covariance matrix
   fix_seed: True # Type: bool. Whether to fix the random seed for reproducible results
@@ -394,7 +401,10 @@ precision:
   log10_k_max: 2.5 # Type: float. Units: 1/Mpc
   k_steps: 250 # Type: int. Around 250 should be enough
 
-  # z range used across the code. The grid includes the endpoints, as it's computed with
+  # z range used across the code to compute the power spectrum, trispectrum, IA, 
+  # galaxy and magnification bias, etc. 
+  # [Note]: the input n(z) are not cut to this range: the Cls use their full support.
+  # The grid includes the endpoints, as it's computed with
   # z_steps = int(np.ceil((z_max - z_min) / delta_z)) + 1
   # np.linspace(z_min, z_max, z_steps)
   # so the actual delta_z may be slightly smaller (but not larger) than the input delta_z
@@ -403,7 +413,7 @@ precision:
 
   # Precision for the P(k) projection to get the Cls, the computation of sigma2_b,
   # and SSC projection. Should be quite high, mostly to trace the rapid variation of
-  # the sigma2_b function, especially when not using the KE approximation
+  # the sigma2_b function, especially when not using the TH approximation
   delta_z: 3.e-4 # Type: float. Around 3.e-4 should be enough.
 
   # Precision for the computation of SSC and cNG trispectra.
@@ -411,8 +421,8 @@ precision:
   delta_z_trisp_SSC: 1.e-2 # Type: float. Around 1.e-2 should be enough.
   delta_z_trisp_cNG: 5.e-2 # Type: float. Around 5.e-2 should be enough.
 
-  # Whether or not to use the single-redshift integral approximation for the SSC.
-  use_KE_approximation: False # Type: bool.
+  # Whether or not to use the single-redshift integral (Takada-Hu) approximation for the SSC.
+  use_TH_approximation: False # Type: bool.
 
   # ================================ real-space/COSEBIs ================================
   # ell binning used for the projection of the covariance from harmonic space to real space.

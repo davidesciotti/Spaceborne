@@ -79,6 +79,7 @@ CFG_RENAMES = [
         'proj_nongauss_integration_method',
         {'levin': 'simps'},
     ),
+    ('precision', 'use_KE_approximation', 'use_TH_approximation', {}),
 ]
 
 
@@ -87,6 +88,15 @@ def migrate_cfg(cfg):
         if old in cfg[section]:
             val = cfg[section].pop(old)
             cfg[section][new] = val_map.get(val, val)
+
+    # v2026.11.1 -> npair-data
+    cfg['misc'].pop('version', None)  # pins the branch the bench was made on
+    cfg['covariance'].setdefault('pair_counts', 'analytic')
+    cfg['covariance'].setdefault('pair_counts_filename', None)
+    if 'PyCCL' in cfg:
+        cfg['precision']['use_default_ccl_k_a_grids'] = cfg.pop('PyCCL')[
+            'use_default_k_a_grids'
+        ]
     return cfg
 
 
@@ -100,7 +110,10 @@ def run_main_and_test_outputs(
     excluded_keys,
 ):
     # Run the main script with the test config
-    subprocess.run(['python', main_script_path, '--config', test_cfg_path], check=True)
+    # sys.executable: run main.py with the same interpreter (conda env) as this script
+    subprocess.run(
+        [sys.executable, main_script_path, '--config', test_cfg_path], check=True
+    )
 
     # Load the benchmark output
     bench_data = np.load(f'{bench_path}/{bench_name}.npz', allow_pickle=True)
@@ -122,7 +135,8 @@ def run_main_and_test_outputs(
     common_keys = list(set(keys_test) & set(keys_bench))
     common_keys.sort()
     print('\n')
-    # Compare outputs
+
+    # compare outputs
     has_failed = False
     for key in common_keys:
         if key in excluded_keys:
@@ -151,6 +165,7 @@ def run_main_and_test_outputs(
             has_failed = True
     if has_failed:
         print(f'\n Config {bench_name} failed one or more tests ☠️')
+    return has_failed
 
 
 # Paths
@@ -162,7 +177,7 @@ DATA_ROOT = '/data/sciotti/DATA'  # mileva
 CODE_ROOT = '/home/sciotti/code'  # mileva
 # CODE_ROOT = DATA_ROOT  # all the others
 
-bench_path = f'{DATA_ROOT}/Spaceborne_jobs_IO/validate_vs_bench_set_v2026.07.0/output'
+bench_path = f'{DATA_ROOT}/Spaceborne_jobs_IO/validate_vs_bench_set_v2026.11.1/output'
 
 # run all tests...
 bench_yaml_names = glob.glob(f'{bench_path}/*.npz')
@@ -219,6 +234,7 @@ if os.path.exists(f'{temp_output_filename}.npz'):
     else:
         os.remove(f'{temp_output_filename}.npz')
 
+mismatched, crashed = [], []
 for bench_name in bench_yaml_names:
     print(f'\n\n🧪🧪🧪 Testing {bench_name} 🧪🧪🧪...\n')
 
@@ -239,15 +255,20 @@ for bench_name in bench_yaml_names:
     with open(test_cfg_path, 'w') as f:
         yaml.safe_dump(cfg, f, default_flow_style=False, sort_keys=False)
 
-    # ! run the actual test
-    run_main_and_test_outputs(
-        test_cfg_path,
-        main_script_path=main_script_path,
-        bench_path=bench_path,
-        bench_name=bench_name,
-        temp_output_filename=temp_output_filename,
-        excluded_keys=excluded_keys,
-    )
+    # ! run the actual test; a crash is recorded and the loop moves on
+    try:
+        if run_main_and_test_outputs(
+            test_cfg_path,
+            main_script_path=main_script_path,
+            bench_path=bench_path,
+            bench_name=bench_name,
+            temp_output_filename=temp_output_filename,
+            excluded_keys=excluded_keys,
+        ):
+            mismatched.append(bench_name)
+    except Exception as e:  # noqa: BLE001
+        print(f'\n💥 Config {bench_name} crashed: {e!r}')
+        crashed.append(bench_name)
 
     # delete the output test files in tmp folder
     for file_path in glob.glob(f'{temp_output_folder}/*'):
@@ -256,3 +277,7 @@ for bench_name in bench_yaml_names:
 
 
 print(f'\nAll tests run in {(time.perf_counter() - start_time) / 60:.2f} m ☑️')
+n_ok = len(bench_yaml_names) - len(mismatched) - len(crashed)
+print(f'{n_ok}/{len(bench_yaml_names)} configs match the benchmark')
+print(f'☠️ {len(mismatched)} mismatched: {mismatched}')
+print(f'💥 {len(crashed)} crashed: {crashed}')

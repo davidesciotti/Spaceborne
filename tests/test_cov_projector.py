@@ -3,9 +3,9 @@
 These are the statistic-agnostic building blocks shared by the real-space
 and COSEBIs Gaussian-covariance projections:
 
-* ``get_npair`` / ``get_dnpair`` -- the (ideal) pair-count normal is a
-  textbook area integral, N(theta) = pi (theta_u^2 - theta_l^2) * A * n_i *
-  n_j; we check the closed form directly and cross-check it against a
+* ``npairs_analytical`` / ``dnpairs_analytical`` -- the (ideal) pair-count
+  normal is a textbook area integral, N(theta) = pi (theta_u^2 - theta_l^2) *
+  A * n_i * n_j; we check the closed form directly and cross-check it against a
   Simpson integral of the differential dN/dtheta over the same annulus.
 * ``get_delta_tomo`` -- Kronecker delta in tomographic bin space, identity
   for a probe with itself and zero across different probes.
@@ -28,6 +28,8 @@ and COSEBIs Gaussian-covariance projections:
 ``proj_cov_2d`` needs a full pipeline config and is not covered here.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 from scipy.integrate import simpson as simps
@@ -42,9 +44,9 @@ def rng():
 
 
 # ----------------------------------------------------------------------------- #
-# get_npair / get_dnpair
+# npairs_analytical / dnpairs_analytical
 # ----------------------------------------------------------------------------- #
-class TestGetNpair:
+class TestNpairsAnalytical:
     """Tests for the ideal (analytic) pair-count in a theta annulus."""
 
     def test_matches_analytic_formula(self):
@@ -52,7 +54,7 @@ class TestGetNpair:
         survey_area_sr = 0.5
         n_eff_i, n_eff_j = 3.0, 5.0
 
-        out = cp.get_npair(theta_u, theta_l, survey_area_sr, n_eff_i, n_eff_j)
+        out = cp.npairs_analytical(theta_u, theta_l, survey_area_sr, n_eff_i, n_eff_j)
 
         from spaceborne import constants as const
 
@@ -62,39 +64,39 @@ class TestGetNpair:
         np.testing.assert_allclose(out, expected)
 
     def test_zero_width_annulus_gives_zero_pairs(self):
-        out = cp.get_npair(1.0, 1.0, 0.5, 3.0, 5.0)
+        out = cp.npairs_analytical(1.0, 1.0, 0.5, 3.0, 5.0)
         assert out == 0.0
 
     def test_scales_linearly_with_area(self):
-        base = cp.get_npair(2.0, 1.0, 1.0, 3.0, 5.0)
-        scaled = cp.get_npair(2.0, 1.0, 2.5, 3.0, 5.0)
+        base = cp.npairs_analytical(2.0, 1.0, 1.0, 3.0, 5.0)
+        scaled = cp.npairs_analytical(2.0, 1.0, 2.5, 3.0, 5.0)
         np.testing.assert_allclose(scaled, 2.5 * base)
 
 
-class TestGetDnpair:
+class TestDnpairsAnalytical:
     """Tests for the differential (ideal) pair-count dN(theta)/dtheta."""
 
-    def test_integrates_to_get_npair(self):
-        """dnpair integrated over [theta_l, theta_u] reproduces get_npair."""
+    def test_integrates_to_npairs_analytical(self):
+        """dnpair integrated over [theta_l, theta_u] reproduces npairs_analytical."""
         theta_l, theta_u = 1.0, 2.0
         survey_area_sr = 0.5
         n_eff_i, n_eff_j = 3.0, 5.0
 
-        npair = cp.get_npair(theta_u, theta_l, survey_area_sr, n_eff_i, n_eff_j)
+        npair = cp.npairs_analytical(theta_u, theta_l, survey_area_sr, n_eff_i, n_eff_j)
 
         theta = np.linspace(theta_l, theta_u, 20_000)
-        dnpair = cp.get_dnpair(theta, survey_area_sr, n_eff_i, n_eff_j)
+        dnpair = cp.dnpairs_analytical(theta, survey_area_sr, n_eff_i, n_eff_j)
         integral = simps(y=dnpair, x=theta)
 
         np.testing.assert_allclose(integral, npair, rtol=1e-8)
 
     def test_zero_at_theta_zero(self):
-        out = cp.get_dnpair(0.0, 0.5, 3.0, 5.0)
+        out = cp.dnpairs_analytical(0.0, 0.5, 3.0, 5.0)
         assert out == 0.0
 
     def test_positive_for_positive_theta(self):
         theta = np.array([0.1, 1.0, 10.0])
-        out = cp.get_dnpair(theta, 0.5, 3.0, 5.0)
+        out = cp.dnpairs_analytical(theta, 0.5, 3.0, 5.0)
         assert np.all(out > 0)
 
 
@@ -436,7 +438,9 @@ class TestCosebisSamplingNoiseFlag:
     """covariance.include_sampling_noise for the COSEBIs SN term, which is built
     analytically from sigma_eps_i and n_eff (not from nl_3x2pt_4d) and must
     therefore honour the flag explicitly, as the harmonic-space SN does through nl.
-    The analytic term itself is replaced by a sentinel, since it needs cloelib."""
+    The E×B SN is computed only for measured pair counts (it vanishes for the ideal
+    ones). The analytic term itself is replaced by a sentinel, since it needs
+    cloelib."""
 
     N_MODES, ZBINS = 3, 2
 
@@ -445,7 +449,7 @@ class TestCosebisSamplingNoiseFlag:
         from spaceborne import sb_lib as sl
         from spaceborne.cov_cosebis import CovCOSEBIs
 
-        def _make(include_sampling_noise):
+        def _make(include_sampling_noise, pair_counts='analytic'):
             obj = CovCOSEBIs.__new__(CovCOSEBIs)
             zpairs_auto, zpairs_cross, _ = sl.get_zpairs(self.ZBINS)
             ind = sl.build_full_ind('triu', 'row-major', self.ZBINS)
@@ -455,36 +459,386 @@ class TestCosebisSamplingNoiseFlag:
             obj.ind_cross = ind[zpairs_auto : zpairs_auto + zpairs_cross, :].copy()
             obj.cov_shape_6d = (self.N_MODES, self.N_MODES) + (self.ZBINS,) * 4
             obj.include_sampling_noise = include_sampling_noise
+            obj.pair_counts = pair_counts
             obj.cov_dict = {
                 'sn': {(a, b): {} for a in ('En', 'Bn') for b in ('En', 'Bn')}
             }
             obj.sentinel = np.full(obj.cov_shape_6d, 7.0)
-            obj.cov_sn_cs = lambda amax_abcd: obj.sentinel
+            obj.sentinel_eb = np.full(obj.cov_shape_6d, -3.0)
+            obj.cov_sn_cs = lambda amax_abcd, eb_cross=False: (
+                obj.sentinel_eb if eb_cross else obj.sentinel
+            )
             return obj
 
         return _make
 
+    @pytest.mark.parametrize('pair_counts', ['analytic', 'from_input'])
     @pytest.mark.parametrize('probe_abcd', ['EnEn', 'BnBn'])
-    def test_auto_sn_with_noise_is_the_analytic_term(self, make_cov_cs, probe_abcd):
+    def test_auto_sn_with_noise_is_the_analytic_term(
+        self, make_cov_cs, probe_abcd, pair_counts
+    ):
         from spaceborne import sb_lib as sl
 
-        obj = make_cov_cs(include_sampling_noise=True)
+        obj = make_cov_cs(include_sampling_noise=True, pair_counts=pair_counts)
         obj.compute_cs_cov_term_probe_6d(None, probe_abcd, 'sn', 0.3)
         probe_2tpl = sl.split_probe_name(probe_abcd, 'cosebis')
         assert obj.cov_dict['sn'][probe_2tpl]['6d'] is obj.sentinel
 
-    @pytest.mark.parametrize('include_sampling_noise', [True, False])
-    def test_cross_sn_is_zero(self, make_cov_cs, include_sampling_noise):
-        obj = make_cov_cs(include_sampling_noise)
+    def test_cross_sn_with_measured_counts_is_the_eb_term(self, make_cov_cs):
+        obj = make_cov_cs(include_sampling_noise=True, pair_counts='from_input')
         obj.compute_cs_cov_term_probe_6d(None, 'EnBn', 'sn', 0.3)
-        np.testing.assert_array_equal(obj.cov_dict['sn']['En', 'Bn']['6d'], 0.0)
+        assert obj.cov_dict['sn']['En', 'Bn']['6d'] is obj.sentinel_eb
 
+    def test_cross_sn_with_analytic_counts_is_exactly_zero(self, make_cov_cs):
+        obj = make_cov_cs(include_sampling_noise=True, pair_counts='analytic')
+        obj.compute_cs_cov_term_probe_6d(None, 'EnBn', 'sn', 0.3)
+        cov_6d = obj.cov_dict['sn']['En', 'Bn']['6d']
+        assert cov_6d.shape == obj.cov_shape_6d
+        np.testing.assert_array_equal(cov_6d, 0.0)
+
+    @pytest.mark.parametrize('pair_counts', ['analytic', 'from_input'])
     @pytest.mark.parametrize('probe_abcd', ['EnEn', 'BnBn', 'EnBn'])
-    def test_noiseless_sn_is_zero(self, make_cov_cs, probe_abcd):
+    def test_noiseless_sn_is_zero(self, make_cov_cs, probe_abcd, pair_counts):
         from spaceborne import sb_lib as sl
 
-        obj = make_cov_cs(include_sampling_noise=False)
+        obj = make_cov_cs(include_sampling_noise=False, pair_counts=pair_counts)
         obj.compute_cs_cov_term_probe_6d(None, probe_abcd, 'sn', 0.3)
         cov_6d = obj.cov_dict['sn'][sl.split_probe_name(probe_abcd, 'cosebis')]['6d']
         assert cov_6d.shape == obj.cov_shape_6d
         np.testing.assert_array_equal(cov_6d, 0.0)
+
+
+# ----------------------------------------------------------------------------- #
+# measured pair counts (covariance.pair_counts = 'from_input')
+# ----------------------------------------------------------------------------- #
+def _analytic_counts(theta_edges, c_ij):
+    """Ideal (ordered) counts pi (th_u^2 - th_l^2) c_ij, with c_ij = A n_i n_j:
+    shape (n_theta, zbins, zbins)."""
+    ring = np.pi * (theta_edges[1:] ** 2 - theta_edges[:-1] ** 2)
+    return ring[:, None, None] * c_ij[None, :, :]
+
+
+class TestRebinPairCounts:
+    """Fine counts are summed into coarse bins whose edges are fine edges."""
+
+    ZBINS = 2
+
+    @pytest.fixture
+    def fine_edges(self):
+        return np.geomspace(1.0, 100.0, 4 * 5 + 1)  # 4 fine bins per coarse bin
+
+    def test_sums_nested_fine_bins(self, fine_edges, rng):
+        npair = rng.uniform(1, 2, (20, self.ZBINS, self.ZBINS))
+        coarse = fine_edges[::4]
+        out = cp.rebin_pair_counts(npair, fine_edges, coarse)
+        assert out.shape == (5, self.ZBINS, self.ZBINS)
+        np.testing.assert_allclose(out, npair.reshape(5, 4, 2, 2).sum(axis=1))
+
+    def test_analytic_counts_are_preserved(self, fine_edges):
+        c_ij = np.array([[3.0, 2.0], [2.0, 5.0]])
+        coarse = np.geomspace(1.0, 100.0, 6)  # geomspace again, not a slice
+        out = cp.rebin_pair_counts(
+            _analytic_counts(fine_edges, c_ij), fine_edges, coarse
+        )
+        np.testing.assert_allclose(out, _analytic_counts(coarse, c_ij), rtol=1e-12)
+
+    def test_subrange_ok(self, fine_edges, rng):
+        npair = rng.uniform(1, 2, (20, self.ZBINS, self.ZBINS))
+        out = cp.rebin_pair_counts(npair, fine_edges, fine_edges[4:13:4])
+        np.testing.assert_allclose(out, npair[4:12].reshape(2, 4, 2, 2).sum(axis=1))
+
+    @pytest.mark.parametrize('coarse', [[0.5, 10.0, 100.0], [1.0, 10.0, 200.0]])
+    def test_out_of_range_raises(self, fine_edges, coarse):
+        npair = np.ones((20, self.ZBINS, self.ZBINS))
+        with pytest.raises(ValueError, match='range'):
+            cp.rebin_pair_counts(npair, fine_edges, np.array(coarse))
+
+    def test_non_nested_edges_exact_for_analytic_counts(self, fine_edges):
+        """Coarse edges falling inside fine bins: the cumulative count is
+        interpolated linearly in theta^2, which is exact for the ideal counts."""
+        c_ij = np.array([[3.0, 2.0], [2.0, 5.0]])
+        coarse = np.geomspace(1.3, 97.0, 8)
+        out = cp.rebin_pair_counts(
+            _analytic_counts(fine_edges, c_ij), fine_edges, coarse
+        )
+        np.testing.assert_allclose(out, _analytic_counts(coarse, c_ij), rtol=1e-12)
+
+    def test_cut_fine_bin_is_split_in_theta_squared(self, rng):
+        """A coarse edge inside a fine bin takes the fraction of its counts
+        proportional to the ring area on each side."""
+        fine = np.array([1.0, 2.0, 3.0])
+        npair = rng.uniform(1, 2, (2, self.ZBINS, self.ZBINS))
+        cut = 2.5
+        frac = (cut**2 - 2.0**2) / (3.0**2 - 2.0**2)
+        out = cp.rebin_pair_counts(npair, fine, np.array([1.0, cut, 3.0]))
+        np.testing.assert_allclose(out[0], npair[0] + frac * npair[1], rtol=1e-14)
+        np.testing.assert_allclose(out[1], (1 - frac) * npair[1], rtol=1e-14)
+        np.testing.assert_allclose(out.sum(axis=0), npair.sum(axis=0), rtol=1e-14)
+
+
+class TestRebinEffectivePairCounts:
+    """The weight sums are rebinned separately, and combined only at the end."""
+
+    def test_unequal_weights_are_combined_exactly(self):
+        # two fine bins with pair weights [1, 1] and [10, 10], merged into one:
+        # each has 2 effective pairs, the merged bin 22^2 / 202 (not 2 + 2)
+        sum_w = np.array([2.0, 20.0])[:, None, None]
+        sum_w2 = np.array([2.0, 200.0])[:, None, None]
+        edges = np.array([1.0, 2.0, 3.0])
+        out = cp.rebin_effective_pair_counts(sum_w, sum_w2, edges, np.array([1.0, 3.0]))
+        np.testing.assert_allclose(out[0, 0, 0], 22**2 / 202, rtol=1e-14)
+        fine = sum_w**2 / sum_w2
+        assert out[0, 0, 0] < fine.sum()  # summing the effective counts overestimates
+
+    def test_unit_weights_reduce_to_rebinned_counts(self, rng):
+        npair = rng.uniform(1, 2, (20, 2, 2))
+        fine = np.geomspace(1.0, 100.0, 21)
+        coarse = np.geomspace(1.3, 97.0, 6)
+        np.testing.assert_allclose(
+            cp.rebin_effective_pair_counts(npair, npair, fine, coarse),
+            cp.rebin_pair_counts(npair, fine, coarse),
+            rtol=1e-12,
+        )
+
+
+class TestDnpairFromPairCounts:
+    """dN/dtheta = count / bin width at the (arithmetic) bin centres, interpolated
+    linearly in log-log. For the ideal counts this is exactly 2 pi theta A n_i n_j."""
+
+    @pytest.fixture
+    def fine_edges(self):
+        return np.geomspace(1.0, 100.0, 301)
+
+    def test_analytic_counts_give_analytic_dnpair(self, fine_edges):
+        c_ij = np.array([[3.0, 2.0], [2.0, 5.0]])
+        theta_out = np.geomspace(1.0, 100.0, 1000)  # includes both end edges
+        out = cp.dnpair_from_pair_counts(
+            _analytic_counts(fine_edges, c_ij), fine_edges, theta_out
+        )
+        expected = 2 * np.pi * theta_out[:, None, None] * c_ij[None, :, :]
+        np.testing.assert_allclose(out, expected, rtol=1e-12)
+
+    @pytest.mark.parametrize('theta_out', [[0.9, 50.0], [2.0, 100.5]])
+    def test_out_of_range_raises(self, fine_edges, theta_out):
+        npair = np.ones((300, 2, 2))
+        with pytest.raises(ValueError, match='range'):
+            cp.dnpair_from_pair_counts(npair, fine_edges, np.array(theta_out))
+
+    def test_positive_at_edges_for_steep_counts(self):
+        """A linear extrapolation to the outer edge would give 1 - (4 - 1) / 2 < 0
+        here (rates 1 and 4 at the centres 1.5 and 2.5)."""
+        npair = np.array([1.0, 4.0])[:, None, None]
+        out = cp.dnpair_from_pair_counts(
+            npair, np.array([1.0, 2.0, 3.0]), np.array([1.0, 3.0])
+        )
+        assert np.all(np.isfinite(out)) and np.all(out > 0)
+
+    def test_non_positive_counts_raise(self, fine_edges):
+        npair = np.ones((300, 2, 2))
+        npair[5, 0, 0] = 0.0
+        with pytest.raises(ValueError, match='positive'):
+            cp.dnpair_from_pair_counts(npair, fine_edges, np.array([2.0, 50.0]))
+
+
+class TestLoadPairCounts:
+    ZBINS = 3
+
+    def _write(self, path, **overrides):
+        edges = np.geomspace(1.0, 300.0, 11)
+        sym = np.ones((10, self.ZBINS, self.ZBINS))
+        gl = np.arange(1, 10 * self.ZBINS**2 + 1, dtype=float).reshape(
+            10, self.ZBINS, self.ZBINS
+        )
+        data = {'theta_edges_arcmin': edges}
+        for key, arr in {'LL': sym, 'GL': gl, 'GG': 2 * sym}.items():
+            data[f'sum_w_{key}'] = arr
+            data[f'sum_w2_{key}'] = 0.5 * arr
+        data.update(overrides)
+        data = {k: v for k, v in data.items() if v is not None}
+        np.savez(path, **data)
+        return str(path)
+
+    def test_loads_and_converts_edges_to_radians(self, tmp_path):
+        fname = self._write(tmp_path / 'pc.npz')
+        edges_rad, pair_sums_dict = cp.load_pair_counts(fname, self.ZBINS)
+        np.testing.assert_allclose(
+            edges_rad, np.deg2rad(np.geomspace(1.0, 300.0, 11) / 60)
+        )
+        assert set(pair_sums_dict) == {'LL', 'GL', 'GG'}
+        sum_w, sum_w2 = pair_sums_dict['GL']
+        assert sum_w[0, 0, 1] == 2.0  # [theta, lens bin, source bin]
+        assert sum_w2[0, 0, 1] == 1.0
+
+    def test_missing_probes_are_allowed(self, tmp_path):
+        fname = self._write(
+            tmp_path / 'pc.npz',
+            sum_w_GL=None,
+            sum_w2_GL=None,
+            sum_w_GG=None,
+            sum_w2_GG=None,
+        )
+        _, pair_sums_dict = cp.load_pair_counts(fname, self.ZBINS)
+        assert set(pair_sums_dict) == {'LL'}
+
+    def test_only_one_of_the_two_sums_raises(self, tmp_path):
+        fname = self._write(tmp_path / 'pc.npz', sum_w2_GL=None)
+        with pytest.raises(KeyError, match='sum_w_GL and sum_w2_GL'):
+            cp.load_pair_counts(fname, self.ZBINS)
+
+    def test_missing_edges_raise(self, tmp_path):
+        fname = self._write(tmp_path / 'pc.npz', theta_edges_arcmin=None)
+        with pytest.raises(KeyError, match='theta_edges_arcmin'):
+            cp.load_pair_counts(fname, self.ZBINS)
+
+    def test_wrong_shape_raises(self, tmp_path):
+        fname = self._write(tmp_path / 'pc.npz', sum_w_LL=np.ones((10, 2, 2)))
+        with pytest.raises(ValueError, match='sum_w_LL'):
+            cp.load_pair_counts(fname, self.ZBINS)
+
+    @pytest.mark.parametrize(
+        'edges', [[1.0, np.nan, 3.0], [0.0, 1.0, 3.0], [1.0, 3.0, 2.0]]
+    )
+    def test_invalid_edges_raise(self, tmp_path, edges):
+        fname = self._write(
+            tmp_path / 'pc.npz',
+            theta_edges_arcmin=np.array(edges),
+            sum_w_LL=np.ones((2, self.ZBINS, self.ZBINS)),
+            sum_w2_LL=np.ones((2, self.ZBINS, self.ZBINS)),
+            sum_w_GL=None,
+            sum_w2_GL=None,
+            sum_w_GG=None,
+            sum_w2_GG=None,
+        )
+        with pytest.raises(ValueError, match='theta_edges_arcmin'):
+            cp.load_pair_counts(fname, self.ZBINS)
+
+    def test_non_positive_counts_raise(self, tmp_path):
+        bad = np.ones((10, self.ZBINS, self.ZBINS))
+        bad[3, 1, 1] = 0.0
+        fname = self._write(tmp_path / 'pc.npz', sum_w2_GG=bad)
+        with pytest.raises(ValueError, match='positive'):
+            cp.load_pair_counts(fname, self.ZBINS)
+
+    def test_asymmetric_auto_probe_raises(self, tmp_path):
+        bad = np.ones((10, self.ZBINS, self.ZBINS))
+        bad[:, 0, 1] = 2.0
+        fname = self._write(tmp_path / 'pc.npz', sum_w_LL=bad)
+        with pytest.raises(ValueError, match='symmetric'):
+            cp.load_pair_counts(fname, self.ZBINS)
+
+
+class TestWarnIfPairCountsOff:
+    """At the smallest theta the measured and ideal counts should agree; unique
+    (instead of ordered) auto-bin counts give a ratio of 1/2."""
+
+    def test_consistent_counts_do_not_warn(self):
+        ideal = np.full((4, 2, 2), 100.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            cp.warn_if_pair_counts_off(ideal * 1.05, ideal, 'LL')
+
+    def test_unique_auto_counts_warn(self):
+        ideal = np.full((4, 2, 2), 100.0)
+        measured = ideal.copy()
+        measured[:, [0, 1], [0, 1]] /= 2
+        with pytest.warns(UserWarning, match='ordered'):
+            cp.warn_if_pair_counts_off(measured, ideal, 'LL')
+
+
+class TestCosebisSnPairCounts:
+    """COSEBIs SN with covariance.pair_counts: the measured dN/dtheta replaces the
+    ideal 2 pi theta A n_i n_j. Uses the real cloelib T_pm, on a small grid."""
+
+    ZBINS, N_MODES, NBT = 2, 2, 200
+    AMAX = 0.3  # sr
+    N_EFF_SRC = np.array([8.0, 11.0])  # arcmin^-2
+    THETA_MIN_ARCMIN, THETA_MAX_ARCMIN = 5.0, 300.0
+
+    def _write_counts(self, tmp_path, scale=1.0, theta_max_arcmin=None):
+        theta_max_arcmin = theta_max_arcmin or self.THETA_MAX_ARCMIN
+        edges_arcmin = np.geomspace(self.THETA_MIN_ARCMIN, theta_max_arcmin, 2001)
+        edges_rad = np.deg2rad(edges_arcmin / 60)
+        npair = scale * cp.npairs_analytical(
+            edges_rad[1:, None, None],
+            edges_rad[:-1, None, None],
+            self.AMAX,
+            self.N_EFF_SRC[None, :, None],
+            self.N_EFF_SRC[None, None, :],
+        )
+        fname = tmp_path / f'pc_{scale}_{theta_max_arcmin}.npz'
+        # unit weights: both weight sums equal the number of pairs
+        np.savez(
+            fname, theta_edges_arcmin=edges_arcmin, sum_w_LL=npair, sum_w2_LL=npair
+        )
+        return str(fname)
+
+    def _make(self, pair_counts, filename=None):
+        pytest.importorskip('cloelib')
+        from spaceborne.cov_cosebis import CovCOSEBIs
+
+        obj = CovCOSEBIs.__new__(CovCOSEBIs)
+        obj._ch = None
+        obj.zbins, obj.nbs = self.ZBINS, self.N_MODES
+        obj.cfg = {
+            'precision': {
+                'theta_min_arcmin_cosebis': self.THETA_MIN_ARCMIN,
+                'theta_max_arcmin_cosebis': self.THETA_MAX_ARCMIN,
+                'theta_steps_cosebis': self.NBT,
+            },
+            'covariance': {
+                'pair_counts': pair_counts,
+                'pair_counts_filename': filename,
+                'include_sampling_noise': True,
+            },
+        }
+        obj._set_theta_binning()
+        obj.n_eff_src = self.N_EFF_SRC.tolist()
+        obj.sigma_eps_i = np.array([0.26, 0.3])
+        obj._set_pair_counts()
+        return obj
+
+    def test_ideal_counts_from_file_reproduce_analytic_sn(self, tmp_path):
+        sn_an = self._make('analytic').cov_sn_cs(self.AMAX)
+        sn_fi = self._make('from_input', self._write_counts(tmp_path)).cov_sn_cs(
+            self.AMAX
+        )
+        assert np.any(sn_an != 0)
+        np.testing.assert_allclose(sn_fi, sn_an, rtol=1e-10)
+
+    def test_sn_uses_the_counts_from_file(self, tmp_path):
+        sn_1x = self._make('from_input', self._write_counts(tmp_path)).cov_sn_cs(
+            self.AMAX
+        )
+        obj_2x = self._make('from_input', self._write_counts(tmp_path, scale=2.0))
+        with pytest.warns(UserWarning, match='ratio'):
+            sn_2x = obj_2x.cov_sn_cs(self.AMAX)
+        np.testing.assert_allclose(sn_2x, sn_1x / 2, rtol=1e-12)
+
+    def test_eb_sn_vanishes_for_ideal_counts(self, tmp_path):
+        obj = self._make('from_input', self._write_counts(tmp_path))
+        sn_auto = obj.cov_sn_cs(self.AMAX)
+        sn_eb = obj.cov_sn_cs(self.AMAX, eb_cross=True)
+        assert np.abs(sn_eb).max() < 1e-3 * np.abs(sn_auto).max()
+
+    def test_eb_sn_nonzero_for_non_ideal_counts(self, tmp_path):
+        # counts falling with theta, as for a footprint with edges and holes
+        fname = self._write_counts(tmp_path)
+        with np.load(fname) as data:
+            edges, npair = data['theta_edges_arcmin'], data['sum_w_LL']
+        centres = 0.5 * (edges[1:] + edges[:-1])
+        npair = npair * (1 - 0.4 * centres / centres[-1])[:, None, None]
+        np.savez(fname, theta_edges_arcmin=edges, sum_w_LL=npair, sum_w2_LL=npair)
+        obj = self._make('from_input', fname)
+        sn_auto = obj.cov_sn_cs(self.AMAX)
+        sn_eb = obj.cov_sn_cs(self.AMAX, eb_cross=True)
+        assert np.abs(sn_eb).max() > 1e-2 * np.abs(sn_auto).max()
+        # EE + EB = 2 x (T+ T+ part only), whatever the counts
+        sn_pp = 0.5 * (sn_auto + sn_eb)
+        assert np.all(np.diagonal(sn_pp[:, :, 0, 0, 0, 0]) > 0)
+
+    def test_cosebis_range_outside_pair_counts_raises(self, tmp_path):
+        obj = self._make(
+            'from_input', self._write_counts(tmp_path, theta_max_arcmin=200.0)
+        )
+        with pytest.raises(ValueError, match='range'):
+            obj.cov_sn_cs(self.AMAX)

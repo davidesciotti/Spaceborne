@@ -15,7 +15,7 @@ down without standing up the full pipeline:
 * ``interp_uniform`` / ``linear_pk_transforms`` -- the small numerical building
   blocks ``sigma2_z1z2`` is built from.
 
-* ``ssc_integral_4D_simps_jax`` / ``..._ke_approx`` -- the JAX Simpson-rule
+* ``ssc_integral_4D_simps_jax`` / ``..._th_approx`` -- the JAX Simpson-rule
   contractions that assemble the 4D covariance. We check them against an explicit
   brute-force ``for``-loop reference (non-circular), plus the symmetry and
   linearity that follow from the einsum structure.
@@ -32,7 +32,7 @@ import pytest
 from scipy.integrate import simpson
 from scipy.special import spherical_jn
 
-from spaceborne import cosmo_lib, cov_ssc
+from spaceborne import cosmo_lib, cov_ssc, mask_utils
 
 
 @pytest.fixture
@@ -247,6 +247,59 @@ class TestSigma2Z1Z2:
         # empirically ~1e-2; 2e-2 leaves a ~2x margin
         assert _max_scaled_abs_diff(interp, direct) < 2e-2
 
+    @pytest.fixture
+    def window_stack(self):
+        """Three synthetic window spectra with the full-sky monopole."""
+        rng = np.random.default_rng(11)
+        cls = rng.uniform(0, 0.3, size=(3, 15)) / (4 * np.pi)
+        cls[:, 0] = 1 / (4 * np.pi)
+        return cls
+
+    @pytest.mark.parametrize('n_z_coarse', [10**6, 40])
+    def test_stacked_windows_match_single_calls(self, cosmo, window_stack, n_z_coarse):
+        """A stack of window spectra gives, window by window, the single-window
+        result, on both the direct and the coarse-grid + spline paths."""
+        z_grid = np.linspace(0.05, 2, 60)
+        kw = {'nk_fft': NK_FFT_TEST, 'n_z_coarse': n_z_coarse}
+
+        stacked = cov_ssc.sigma2_z1z2(z_grid, K_MIN, K_MAX, cosmo, window_stack, **kw)
+        assert stacked.shape == (3, z_grid.size, z_grid.size)
+        for cl, out in zip(window_stack, stacked, strict=True):
+            single = cov_ssc.sigma2_z1z2(z_grid, K_MIN, K_MAX, cosmo, cl, **kw)
+            # rounding only (matrix-matrix vs matrix-vector products)
+            assert _max_scaled_abs_diff(out, single) < 1e-12
+
+    def test_parallel_matches_serial(self, cosmo, window_stack):
+        """The threaded mask-shape term is bit-identical to the serial one."""
+        z_grid = np.linspace(0.05, 2, 30)
+        kw = {'nk_fft': NK_FFT_TEST}
+        serial = cov_ssc.sigma2_z1z2(
+            z_grid, K_MIN, K_MAX, cosmo, window_stack, n_jobs=1, **kw
+        )
+        threaded = cov_ssc.sigma2_z1z2(
+            z_grid, K_MIN, K_MAX, cosmo, window_stack, n_jobs=4, **kw
+        )
+        np.testing.assert_array_equal(serial, threaded)
+
+
+def test_map_unique_windows():
+    """func is called once, on the distinct spectra, and its outputs are mapped back
+    to every probe pair with that spectrum."""
+    a, b = np.array([1.0, 0.5, 0.2]), np.array([1.0, 0.4, 0.2])
+    cl_dict = {('LL', 'LL'): a, ('LL', 'GL'): a.copy(), ('GG', 'GG'): b}
+    calls = []
+
+    def func(cls):
+        calls.append(cls)
+        return [2 * cl for cl in cls]
+
+    out = mask_utils.map_unique_windows(func, cl_dict)
+
+    assert len(calls) == 1
+    assert calls[0].shape == (2, 3)
+    for probe_pair, cl in cl_dict.items():
+        np.testing.assert_array_equal(out[probe_pair], 2 * cl)
+
 
 # ----------------------------------------------------------------------------- #
 # interp_uniform
@@ -344,8 +397,8 @@ def _brute_force_ssc_2d(d_ab, d_cd, pref, sigma2, dz, weights):
     return out
 
 
-def _brute_force_ssc_ke(d_ab, d_cd, pref, sigma2, dz, weights):
-    """Explicit loop reference for the KE-approximation (1D sigma2)."""
+def _brute_force_ssc_th(d_ab, d_cd, pref, sigma2, dz, weights):
+    """Explicit loop reference for the TH-approximation (1D sigma2)."""
     nbl, zp_ab, _ = d_ab.shape
     zp_cd = d_cd.shape[1]
     zsteps = pref.size
@@ -387,7 +440,7 @@ def ssc_inputs(rng):
 # ssc_integral_4D_simps_jax  (2D sigma2)
 # ----------------------------------------------------------------------------- #
 class TestSscIntegral2D:
-    """Tests for the full (non-KE) Simpson-rule SSC integral."""
+    """Tests for the full (non-TH) Simpson-rule SSC integral."""
 
     def _call(self, p):
         return np.array(
@@ -451,14 +504,14 @@ class TestSscIntegral2D:
 
 
 # ----------------------------------------------------------------------------- #
-# ssc_integral_4D_simps_jax_ke_approx  (1D sigma2)
+# ssc_integral_4D_simps_jax_th_approx  (1D sigma2)
 # ----------------------------------------------------------------------------- #
-class TestSscIntegralKE:
-    """Tests for the KE-approximation Simpson-rule SSC integral."""
+class TestSscIntegralTH:
+    """Tests for the TH-approximation Simpson-rule SSC integral."""
 
     def _call(self, p):
         return np.array(
-            cov_ssc.ssc_integral_4D_simps_jax_ke_approx(
+            cov_ssc.ssc_integral_4D_simps_jax_th_approx(
                 jnp.array(p['d_ab']), jnp.array(p['d_cd']),
                 jnp.array(p['pref']), jnp.array(p['sigma2_1d']),
                 p['dz'], jnp.array(p['weights']),
@@ -476,7 +529,7 @@ class TestSscIntegralKE:
     def test_matches_brute_force(self, ssc_inputs):
         """The jitted einsum equals an explicit nested-loop reference."""
         out = self._call(ssc_inputs)
-        ref = _brute_force_ssc_ke(
+        ref = _brute_force_ssc_th(
             ssc_inputs['d_ab'], ssc_inputs['d_cd'], ssc_inputs['pref'],
             ssc_inputs['sigma2_1d'], ssc_inputs['dz'], ssc_inputs['weights'],
         )
@@ -492,7 +545,7 @@ class TestSscIntegralKE:
         sig = rng.standard_normal(zsteps)
 
         out = np.array(
-            cov_ssc.ssc_integral_4D_simps_jax_ke_approx(
+            cov_ssc.ssc_integral_4D_simps_jax_th_approx(
                 jnp.array(d), jnp.array(d), jnp.array(pref),
                 jnp.array(sig), 0.1, jnp.array(weights),
             )
@@ -506,7 +559,7 @@ class TestSscIntegralKE:
         p = ssc_inputs
         base = self._call(p)
         scaled = np.array(
-            cov_ssc.ssc_integral_4D_simps_jax_ke_approx(
+            cov_ssc.ssc_integral_4D_simps_jax_th_approx(
                 jnp.array(-2.0 * p['d_ab']), jnp.array(p['d_cd']),
                 jnp.array(p['pref']), jnp.array(p['sigma2_1d']),
                 p['dz'], jnp.array(p['weights']),

@@ -1,9 +1,11 @@
 """This module should be run with pyccl >= v3.2.1"""
 
+import warnings
 from functools import partial
 
 import numpy as np
 import pyccl as ccl
+from pyccl import CCLError
 from tqdm import tqdm
 
 from spaceborne import constants as const
@@ -276,21 +278,18 @@ class CCLInterface:
             # mag_bias_tuple = (zgrid_nz, mag_bias_2d)
             self.mag_bias_tuple = None
 
-    def set_kernel_obj(self, has_rsd, n_samples_wf):
-
-        unit_bias_tuple = (self.zgrid_nz_lns, np.ones_like(self.zgrid_nz_lns))
-
-        self.wf_lensing_obj = []
-        self.wf_galaxy_obj = []
-        self.wf_density_obj = []  # density-only (no gal bias, no mag, no RSD)
-        self.wf_mag_obj = []  # magnification-only (no matter, no RSD)
+    def _build_wf_objs(self, nz_src_tuple, nz_lns_tuple, has_rsd, n_samples_wf):
+        """CCL tracers for the given (z, n(z)) tuples. Returns a dict with the lists
+        'lensing', 'galaxy', 'density' (no gal bias, no mag, no RSD) and 'mag'
+        (magnification-only, empty if there is no magnification bias)."""
+        wf_objs = {'lensing': [], 'galaxy': [], 'density': [], 'mag': []}
 
         for zi in range(self.zbins):
             # ! Lensing
-            self.wf_lensing_obj.append(
+            wf_objs['lensing'].append(
                 ccl.tracers.WeakLensingTracer(
                     cosmo=self.cosmo_ccl,
-                    dndz=(self.nz_src_tuple[0], self.nz_src_tuple[1][:, zi]),
+                    dndz=(nz_src_tuple[0], nz_src_tuple[1][:, zi]),
                     ia_bias=self.ia_bias_tuple,
                     use_A_ia=False,
                     n_samples=n_samples_wf,
@@ -303,37 +302,47 @@ class CCLInterface:
                 mag_bias_arg = self.mag_bias_tuple
             else:
                 mag_bias_arg = (self.mag_bias_tuple[0], self.mag_bias_tuple[1][:, zi])
-                self.wf_mag_obj.append(
+                wf_objs['mag'].append(
                     ccl.tracers.NumberCountsTracer(
                         cosmo=self.cosmo_ccl,
                         has_rsd=False,
-                        dndz=(self.nz_lns_tuple[0], self.nz_lns_tuple[1][:, zi]),
+                        dndz=(nz_lns_tuple[0], nz_lns_tuple[1][:, zi]),
                         bias=None,
                         mag_bias=mag_bias_arg,
                         n_samples=n_samples_wf,
                     )
                 )
 
-            self.wf_galaxy_obj.append(
+            wf_objs['galaxy'].append(
                 ccl.tracers.NumberCountsTracer(
                     cosmo=self.cosmo_ccl,
                     has_rsd=has_rsd,
-                    dndz=(self.nz_lns_tuple[0], self.nz_lns_tuple[1][:, zi]),
+                    dndz=(nz_lns_tuple[0], nz_lns_tuple[1][:, zi]),
                     bias=(self.gal_bias_tuple[0], self.gal_bias_tuple[1][:, zi]),
                     mag_bias=mag_bias_arg,
                     n_samples=n_samples_wf,
                 )
             )
-            self.wf_density_obj.append(
+            wf_objs['density'].append(
                 ccl.tracers.NumberCountsTracer(
                     cosmo=self.cosmo_ccl,
                     has_rsd=False,
-                    dndz=(self.nz_lns_tuple[0], self.nz_lns_tuple[1][:, zi]),
-                    bias=unit_bias_tuple,
+                    dndz=(nz_lns_tuple[0], nz_lns_tuple[1][:, zi]),
+                    bias=(nz_lns_tuple[0], np.ones_like(nz_lns_tuple[0])),  # unit bias!
                     mag_bias=None,
                     n_samples=n_samples_wf,
                 )
             )
+        return wf_objs
+
+    def set_wf_objs(self, has_rsd, n_samples_wf):
+        wf_objs = self._build_wf_objs(
+            self.nz_src_tuple, self.nz_lns_tuple, has_rsd, n_samples_wf
+        )
+        self.wf_lensing_obj = wf_objs['lensing']
+        self.wf_galaxy_obj = wf_objs['galaxy']
+        self.wf_density_obj = wf_objs['density']
+        self.wf_mag_obj = wf_objs['mag']
 
     def compute_cls(self, ell_grid, p_of_k_a, kernel_a, kernel_b, cl_ccl_kwargs: dict):
         cl_ab_3d = wf_cl_lib.cl_ccl(
@@ -605,7 +614,6 @@ class CCLInterface:
         sigma2_b_tpl: tuple | None,
         ind_AB: np.ndarray,
         ind_CD: np.ndarray,
-        integration_method: str,
         symmetrize_zpairs: bool,
     ):
         zpairs_AB = ind_AB.shape[0]
@@ -625,44 +633,48 @@ class CCLInterface:
 
         cov_ng_4D = np.zeros((nbl, nbl, zpairs_AB, zpairs_CD))
 
-        # Diagonal probe blocks case e.g. LLLL, GGGG, GLGL where (A,B) == (C,D)
-        if symmetrize_zpairs:
-            for ij in range(zpairs_AB):
-                for kl in range(ij, zpairs_CD):  # Note: loop starts from ij
+        failed_blocks = []
+        for ij in range(zpairs_AB):
+            # Diagonal probe blocks case (e.g. LLLL, GGGG, GLGL, aka (A,B) == (C,D))
+            # are symmetric under ij <-> kl, so only the upper triangle needs
+            # to be filled
+            kl_start = ij if symmetrize_zpairs else 0
+            for kl in range(kl_start, zpairs_CD):
+                zi, zj = ind_AB[ij, -2], ind_AB[ij, -1]
+                zk, zl = ind_CD[kl, -2], ind_CD[kl, -1]
+                kw = {
+                    'tracer1': kernel_A[zi],
+                    'tracer2': kernel_B[zj],
+                    'ell': ell,
+                    't_of_kk_a': trisp_abcd,
+                    'fsky': fsky,
+                    'tracer3': kernel_C[zk],
+                    'tracer4': kernel_D[zl],
+                    'ell2': None,
+                    **sigma2_b_arg,
+                }
+                try:
                     res = ccl_ng_cov_func(
-                        self.cosmo_ccl,
-                        tracer1=kernel_A[ind_AB[ij, -2]],
-                        tracer2=kernel_B[ind_AB[ij, -1]],
-                        ell=ell,
-                        t_of_kk_a=trisp_abcd,
-                        fsky=fsky,
-                        tracer3=kernel_C[ind_CD[kl, -2]],
-                        tracer4=kernel_D[ind_CD[kl, -1]],
-                        ell2=None,
-                        integration_method=integration_method,
-                        **sigma2_b_arg,
+                        self.cosmo_ccl, integration_method='qag_quad', **kw
                     )
-                    cov_ng_4D[:, :, ij, kl] = res.T
-                    if kl != ij:
-                        cov_ng_4D[:, :, kl, ij] = res
+                except CCLError:
+                    self.cosmo_ccl.cosmo.status_message = ''
+                    failed_blocks.append((int(zi), int(zj), int(zk), int(zl)))
+                    res = ccl_ng_cov_func(
+                        self.cosmo_ccl, integration_method='spline', **kw
+                    )
 
-        # Off-diagonal probe blocks case e.g. LLGL, LLGG, etc.
-        else:
-            for ij in range(zpairs_AB):
-                for kl in range(zpairs_CD):
-                    cov_ng_4D[:, :, ij, kl] = ccl_ng_cov_func(
-                        self.cosmo_ccl,
-                        tracer1=kernel_A[ind_AB[ij, -2]],
-                        tracer2=kernel_B[ind_AB[ij, -1]],
-                        ell=ell,
-                        t_of_kk_a=trisp_abcd,
-                        fsky=fsky,
-                        tracer3=kernel_C[ind_CD[kl, -2]],
-                        tracer4=kernel_D[ind_CD[kl, -1]],
-                        ell2=None,
-                        integration_method=integration_method,
-                        **sigma2_b_arg,
-                    ).T
+                cov_ng_4D[:, :, ij, kl] = res.T
+                if symmetrize_zpairs and kl != ij:
+                    cov_ng_4D[:, :, kl, ij] = res
+
+        if failed_blocks:
+            warnings.warn(
+                f'{which_ng_cov} cov: qag_quad integration failed for '
+                f'{len(failed_blocks)} (zi, zj, zk, zl) combinations, '
+                f'fell back to spline',
+                stacklevel=2,
+            )
 
         return cov_ng_4D
 
@@ -670,7 +682,6 @@ class CCLInterface:
         self,
         which_ng_cov,
         ells,
-        integration_method,
         unique_probe_combs,
         nonreq_probe_combs,
         ind_dict,
@@ -694,6 +705,9 @@ class CCLInterface:
         # key of cov_dict
         ng_term = which_ng_cov.lower()
 
+        # NB: the tracers are built from the full n(z), so for n(z) tabulated from z = 0
+        # the CCL covariance integrals start at chi = 0. This is harmless for the SSC
+        # and the linear-bias cNG, but makes the HOD cNG diverge (see check_pyccl)
         if which_ng_cov == 'SSC':
             kernel_dict = {'L': self.wf_lensing_obj, 'G': self.wf_density_obj}
         elif which_ng_cov == 'cNG' and self.ng_cov_gal_bias_model == 'linear_bias':
@@ -737,7 +751,6 @@ class CCLInterface:
                 sigma2_b_tpl=_sigma2_b_tpl,
                 ind_AB=ind_dict[probe_ab],
                 ind_CD=ind_dict[probe_cd],
-                integration_method=integration_method,
                 symmetrize_zpairs=symmetrize_zpairs,
             )
 

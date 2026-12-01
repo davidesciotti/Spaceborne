@@ -310,6 +310,11 @@ cfg['misc'].setdefault('bench_filename', 'benchmark')
 # The two coincide for a binary mask.
 cfg['ensemble_covariance'].setdefault('noise_model', 'catalogue')
 
+# Whether or not to use the default k and a grids used in CCL.
+# Setting this to True will make the computation of the cNG trispectrum slower,
+# and gain extremely little in precision
+cfg['precision'].setdefault('use_default_ccl_k_a_grids', False)
+
 # ! ======================== END HARDCODED OPTIONS/PARAMETERS ==========================
 
 # convenence settings that have been hardcoded
@@ -523,8 +528,6 @@ else:
 
 
 # ! ============================== k and z grids (k is in 1/Mpc) =======================
-# TODO should zmin and zmax be inferred from the nz tables?
-# TODO -> not necessarily true for all the different zsteps
 z_grid = np.linspace(
     cfg['precision']['z_min'],
     cfg['precision']['z_max'],
@@ -621,7 +624,7 @@ if not np.all(np.diff(z_grid_trisp_ssc) > 0):
 if not np.all(np.diff(z_grid_trisp_cng) > 0):
     raise ValueError('z grid is not in ascending order!')
 
-if cfg['PyCCL']['use_default_k_a_grids']:
+if cfg['precision']['use_default_ccl_k_a_grids']:
     ccl_obj.a_grid_trisp_ssc = a_default_grid_ccl
     ccl_obj.a_grid_trisp_cng = a_default_grid_ccl
     ccl_obj.logn_k_grid_trisp_ssc = lk_default_grid_ccl
@@ -746,14 +749,8 @@ fsky_max_abcd_dict, amax_abcd_dict = mask_utils.get_fsky_abcd_dict(
 # this will be used to normalise the SSC and cNG
 ccl_obj.fsky_max_abcd_dict = fsky_max_abcd_dict
 
-_keys = list(footp_cl_norm_abcd_dict)
-_ref = footp_cl_norm_abcd_dict[_keys[0]][1]
-_fref = fsky_max_abcd_dict[_keys[0]]
-same_ftp = all(
-    np.array_equal(footp_cl_norm_abcd_dict[k][1], _ref)
-    and fsky_max_abcd_dict[k] == _fref
-    for k in _keys
-)
+# normalised SSC window spectra only (drop the ells), input to sigma2_b
+footp_cl_norm_dict = {k: cl for k, (_, cl) in footp_cl_norm_abcd_dict.items()}
 
 
 # ! ===================================== n(z) =========================================
@@ -929,7 +926,7 @@ plt.legend()
 
 
 # ! ============================ Radial kernels ========================================
-ccl_obj.set_kernel_obj(cfg['C_ell']['has_rsd'], cfg['precision']['n_samples_wf'])
+ccl_obj.set_wf_objs(cfg['C_ell']['has_rsd'], cfg['precision']['n_samples_wf'])
 ccl_obj.set_kernel_arr(z_grid_wf=z_grid, has_mag_bias=cfg['C_ell']['has_mag_bias'])
 ccl_obj.wf_galaxy_arr = ccl_obj.wf_galaxy_wo_gal_bias_arr
 
@@ -1439,20 +1436,8 @@ if cov_terms_and_codes['SSC'] == 'Spaceborne':
 
     cov_ssc_obj = cov_ssc.SpaceborneSSC(cfg, pvt_cfg, ccl_obj, z_grid)
 
-    sigma2_b_dict = {}
     with sl.timer('\nComputing survey covariance...'):
-        for i, probe_abcd in enumerate(unique_probe_combs_hs):
-            probe_ab, probe_cd = sl.split_probe_name(probe_abcd, space='harmonic')
-            if same_ftp and i > 0:
-                # if all probes are the same, I can just copy the first result
-                pab, pcd = sl.split_probe_name(
-                    unique_probe_combs_hs[0], space='harmonic'
-                )
-                sigma2_b_dict[probe_ab, probe_cd] = sigma2_b_dict[pab, pcd]
-            else:
-                sigma2_b_dict[probe_ab, probe_cd] = cov_ssc_obj.sigma2_b_func(
-                    cl_footp_norm_abcd=footp_cl_norm_abcd_dict[probe_ab, probe_cd][1]
-                )
+        sigma2_b_dict = cov_ssc_obj.sigma2_b_func(footp_cl_norm_dict)
 
     cov_ssc_obj.compute_ssc(
         d2CLL_dVddeltab_4d=d2CLL_dVddeltab,
@@ -1471,19 +1456,17 @@ if compute_ccl_ssc:
     # one used in the trispectrum, but from my tests is should be
     # zmin_s2b < zmin_s2b_trisp and zmax_s2b =< zmax_s2b_trisp.
     # if zmin=0 it looks like I can have zmin_s2b = zmin_s2b_trisp
-    sigma2_b_tpl_dict = {}
-    for i, probe_abcd in enumerate(unique_probe_combs_hs):
-        probe_ab, probe_cd = sl.split_probe_name(probe_abcd, space='harmonic')
-        if same_ftp and i > 0:
-            # if all probes are the same, I can just copy the first result
-            pab, pcd = sl.split_probe_name(unique_probe_combs_hs[0], space='harmonic')
-            sigma2_b_tpl_dict[probe_ab, probe_cd] = sigma2_b_tpl_dict[pab, pcd]
-        else:
-            sigma2_b_tpl_dict[probe_ab, probe_cd] = ccl_obj.sigma2_b_func(
+    # identical window spectra are computed once
+    ccl_obj.sigma2_b_tpl_dict = mask_utils.map_unique_windows(
+        lambda cls: [
+            ccl_obj.sigma2_b_func(
                 z_grid=z_default_grid_ccl,  # TODO can I not just pass z_grid here?
-                cl_footp_norm_abcd=footp_cl_norm_abcd_dict[probe_ab, probe_cd][1],
+                cl_footp_norm_abcd=cl,
             )
-    ccl_obj.sigma2_b_tpl_dict = sigma2_b_tpl_dict
+            for cl in cls
+        ],
+        footp_cl_norm_dict,
+    )
 
 
 if compute_ccl_ssc or compute_ccl_cng:
@@ -1519,7 +1502,6 @@ if compute_ccl_ssc or compute_ccl_cng:
         ccl_obj.compute_ng_cov_3x2pt(
             which_ng_cov=which_ng_cov,
             ells=ell_grid,
-            integration_method=cfg['PyCCL']['cov_integration_method'],
             unique_probe_combs=unique_probe_combs_hs,
             nonreq_probe_combs=nonreq_probe_combs_hs,
             ind_dict=ind_dict,
@@ -1801,11 +1783,6 @@ if cfg['covariance']['save_full_cov']:
 
 if cfg['covariance']['save_cov_fits'] and obs_space == 'harmonic':
     io_obj.save_cov_euclidlib(cov_dict=_cov_dict)
-if cfg['covariance']['save_cov_fits'] and obs_space != 'harmonic':
-    raise ValueError(
-        'Official Euclid .fits format is only supported for harmonic space '
-        'for the moment'
-    )
 
 print(f'\nCovariance matrices saved in {output_path}\n')
 

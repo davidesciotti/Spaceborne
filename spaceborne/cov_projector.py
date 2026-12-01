@@ -8,19 +8,23 @@ The key insight is that different statistics share the same integrand building
 (SVA, MIX terms) but differ in how they project from Cl to the observable space.
 """
 
+import warnings
 from collections.abc import Callable
 from functools import partial
 
 import numpy as np
 from scipy.integrate import quad_vec
 from scipy.integrate import simpson as simps
-from scipy.interpolate import make_interp_spline
+from scipy.interpolate import interp1d, make_interp_spline
 
 from spaceborne import constants as const
 
 
-def get_npair(theta_1_u, theta_1_l, survey_area_sr, n_eff_i, n_eff_j):
-    r"""Compute total (ideal) number of pairs in a theta bin, i.e., N(theta).
+# ! ============================= pair counts ===============================
+# Analytical
+def npairs_analytical(theta_1_u, theta_1_l, survey_area_sr, n_eff_i, n_eff_j):
+    r"""Compute total ("analytical"/"ideal") number of pairs in a theta bin,
+    i.e.:
     N(θ) = π (θ_u^2 - θ_l^2) * A * n_i * n_j
          = \int_{θ_l}^{θ_u} dθ (dN(θ)/dθ)
     """
@@ -31,7 +35,7 @@ def get_npair(theta_1_u, theta_1_l, survey_area_sr, n_eff_i, n_eff_j):
     )
 
 
-def get_dnpair(theta, survey_area_sr, n_eff_i, n_eff_j):
+def dnpairs_analytical(theta, survey_area_sr, n_eff_i, n_eff_j):
     r"""Compute differential (ideal) number of pairs, i.e. dN(theta)/dtheta.
     dN(θ)/dθ = 2π θ * A * n_i * n_j
     """
@@ -40,8 +44,233 @@ def get_dnpair(theta, survey_area_sr, n_eff_i, n_eff_j):
     return 2 * np.pi * theta * survey_area_sr * n_eff_i_sr * n_eff_j_sr
 
 
-def get_delta_tomo(probe_a_ix: int, probe_b_ix: int, zbins: int) -> np.ndarray:
-    return np.eye(zbins) if probe_a_ix == probe_b_ix else np.zeros((zbins, zbins))
+# Measured on the data. Conventions:
+# - for each (fine) theta bin, the file holds the sums over the pairs of the weight
+#   products, sum_w = sum w_a w_b, and of their squares, sum_w2 = sum (w_a w_b)^2.
+#   The effective pair count is sum_w^2 / sum_w2 (= the number of pairs for unit
+#   weights). Unlike the effective counts, the two sums are additive, so they can be
+#   rebinned exactly (see rebin_effective_pair_counts);
+# - auto bins hold the *ordered* sums (each pair counted twice, as in
+#   npairs_analytical), not the unique-pair ones of a single-catalogue treecorr run;
+# - arrays have shape (n_theta, zbins, zbins), GL is (theta, lens bin, source bin);
+# - they are indexed by the harmonic-space probe they refer to: 'LL', 'GL', 'GG'.
+PAIR_SUMS = ('sum_w', 'sum_w2')
+
+
+def load_pair_counts(filename: str, zbins: int) -> tuple[np.ndarray, dict]:
+    """Read the measured pair weight sums from a .npz file.
+
+    The file contains 'theta_edges_arcmin', shape (n_theta + 1,), and, for any of the
+    probes 'LL', 'GL', 'GG', the two arrays 'sum_w_<probe>' and 'sum_w2_<probe>',
+    each of shape (n_theta, zbins, zbins).
+
+    Returns
+    -------
+    theta_edges_rad : np.ndarray, shape (n_theta + 1,)
+    pair_sums_dict : dict
+        {'LL' | 'GL' | 'GG': (sum_w, sum_w2)}, only for the probes present in the
+        file, each array of shape (n_theta, zbins, zbins).
+    """
+    with np.load(filename) as data:
+        if 'theta_edges_arcmin' not in data:
+            raise KeyError(f"'theta_edges_arcmin' not found in {filename}")
+        theta_edges_arcmin = np.asarray(data['theta_edges_arcmin'], dtype=float)
+        pair_sums_dict = {}
+        for key in const.HS_DIAG_PROBES:
+            present = [f'{s}_{key}' in data for s in PAIR_SUMS]
+            if not any(present):
+                continue
+            if not all(present):
+                raise KeyError(
+                    f'{filename} must contain both sum_w_{key} and sum_w2_{key}, '
+                    'or neither'
+                )
+            pair_sums_dict[key] = tuple(
+                np.asarray(data[f'{s}_{key}'], dtype=float) for s in PAIR_SUMS
+            )
+
+    if (
+        theta_edges_arcmin.ndim != 1
+        or not np.all(np.isfinite(theta_edges_arcmin))
+        or theta_edges_arcmin[0] <= 0
+        or np.any(np.diff(theta_edges_arcmin) <= 0)
+    ):
+        raise ValueError(
+            f'theta_edges_arcmin in {filename} must be 1D, finite, positive and '
+            'increasing'
+        )
+    if not pair_sums_dict:
+        raise ValueError(
+            f'No sum_w_<probe>, sum_w2_<probe> arrays (probe = LL, GL, GG) found in '
+            f'{filename}'
+        )
+
+    expected_shape = (len(theta_edges_arcmin) - 1, zbins, zbins)
+    for key, sums in pair_sums_dict.items():
+        for name, arr in zip(PAIR_SUMS, sums, strict=True):
+            if arr.shape != expected_shape:
+                raise ValueError(
+                    f'{name}_{key} in {filename} has shape {arr.shape}, expected '
+                    f'(n_theta, zbins, zbins) = {expected_shape}'
+                )
+            if np.any(arr <= 0) or not np.all(np.isfinite(arr)):
+                raise ValueError(
+                    f'{name}_{key} in {filename} must be finite and positive'
+                )
+            # LL and GG are symmetric in (zi, zj), GL is not
+            # atol=0: the sums scale with the weights, can be arbitrarily small
+            if key in ('LL', 'GG') and not np.allclose(
+                arr, arr.transpose(0, 2, 1), rtol=1e-6, atol=0
+            ):
+                raise ValueError(
+                    f'{name}_{key} in {filename} must be symmetric in (zi, zj): '
+                    'please provide both triangles'
+                )
+
+    theta_edges_rad = np.deg2rad(theta_edges_arcmin / 60)
+    return theta_edges_rad, pair_sums_dict
+
+
+def _check_theta_range(theta_min, theta_max, theta_edges_in, what):
+    """Raise if [theta_min, theta_max] (the range needed by `what`) is not covered by
+    the pair-count edges theta_edges_in."""
+    theta_lo, theta_hi = theta_edges_in[0], theta_edges_in[-1]
+    # small tolerance, for edges computed in different ways (e.g. treecorr vs numpy)
+    rtol = 1e-8
+    if theta_min < theta_lo * (1 - rtol) or theta_max > theta_hi * (1 + rtol):
+        raise ValueError(
+            f'The pair counts cover theta = [{theta_lo:.6e}, {theta_hi:.6e}] rad, '
+            f'but the {what} needs '
+            f'[{theta_min:.6e}, {theta_max:.6e}] rad: please provide pair counts over '
+            'the full range'
+        )
+
+
+def rebin_pair_counts(
+    npair: np.ndarray, theta_edges_in: np.ndarray, theta_edges_out: np.ndarray
+) -> np.ndarray:
+    """An additive per-bin pair quantity (pair counts, or sums of pair weights) in
+    the (coarse) bins defined by theta_edges_out, from the (fine) ones defined by
+    theta_edges_in. Not for effective counts, which are not additive: use
+    rebin_effective_pair_counts.
+
+    The cumulative count N(<theta) is interpolated linearly in theta^2 between the
+    input edges, and differenced at the output edges. Fine bins entirely within a
+    coarse bin are therefore just summed, while a fine bin cut by a coarse edge is
+    split proportionally to the ring area on each side, as for a uniform field
+    (dN/dtheta ∝ theta). This is exact for the ideal counts, and for any counts if
+    the output edges are a subset of the input ones.
+    """
+    # check that the new outer bin edges fall inside the original (fine) range.
+    # extrapolation is not allowed.
+    _check_theta_range(
+        theta_edges_out[0], theta_edges_out[-1], theta_edges_in, 'theta binning'
+    )
+
+    cumsum = np.cumsum(npair, axis=0)  # take cumulative sum along the theta axis
+
+    # append a zero at the beginning, so that cumsum[i] = N(<theta_edges_in[i])
+    z_axis_shape = npair.shape[1:]  # npair.shape = (n_theta, zbins, zbins)
+    cumsum = np.concatenate([np.zeros((1, *z_axis_shape)), cumsum], axis=0)
+
+    # clip: the range check above allows a tiny tolerance beyond the input edges
+    # values outside the interval are clipped to the interval edges
+    theta2_out = np.clip(
+        theta_edges_out**2, theta_edges_in[0] ** 2, theta_edges_in[-1] ** 2
+    )
+
+    # interpolate in θ²:
+    # the analytical cumulative pair count is a linear function of θ²,
+    # so linear interpolation in θ² is a good choice
+    cumsum_out = interp1d(theta_edges_in**2, cumsum, axis=0, kind='linear')(theta2_out)
+
+    # switch back from cumulative counts to per-bin counts by differencing
+    return np.diff(cumsum_out, axis=0)
+
+
+def rebin_effective_pair_counts(
+    sum_w: np.ndarray,
+    sum_w2: np.ndarray,
+    theta_edges_in: np.ndarray,
+    theta_edges_out: np.ndarray,
+) -> np.ndarray:
+    """Effective pair counts in the (coarse) bins defined by theta_edges_out, from the
+    weight sums in the (fine) bins defined by theta_edges_in.
+
+    The two sums are rebinned separately (they are additive), and only then combined
+    into sum_w^2 / sum_w2. Summing the fine effective counts instead would
+    overestimate the coarse ones wherever the pair weights vary across the merged
+    fine bins (sum_i x_i^2 / y_i >= (sum_i x_i)^2 / sum_i y_i).
+    """
+    sum_w_out = rebin_pair_counts(sum_w, theta_edges_in, theta_edges_out)
+    sum_w2_out = rebin_pair_counts(sum_w2, theta_edges_in, theta_edges_out)
+    return sum_w_out**2 / sum_w2_out
+
+
+def dnpair_from_pair_counts(
+    npair: np.ndarray, theta_edges_in: np.ndarray, theta_out: np.ndarray
+) -> np.ndarray:
+    """dN/dtheta on theta_out from (fine) pair counts.
+
+    dN/dtheta is count / bin width, at the arithmetic bin centers (where it is exact
+    for the ideal counts), interpolated linearly in log-log, and extrapolated within
+    the outermost half bins. Interpolating in log-log keeps dN/dtheta positive (also
+    in the extrapolated half bins, where a linear extrapolation can turn negative),
+    and is still exact for the ideal dN/dtheta ∝ theta.
+
+    For weighted pairs, pass the effective counts of the fine bins, sum_w^2 / sum_w2:
+    the effective pair density (d sum_w / dtheta)^2 / (d sum_w2 / dtheta) is their
+    count / bin width, in the limit of fine bins.
+
+    Returns
+    -------
+    np.ndarray, shape (len(theta_out), zbins, zbins)
+    """
+
+    # check that the theta grid edges fall inside the original (fine) range.
+    # here extrapolation is allowed for the outermost half bins.
+    _check_theta_range(
+        np.min(theta_out), np.max(theta_out), theta_edges_in, 'COSEBIs theta grid'
+    )
+    # check positivity and finiteness of the input counts
+    if np.any(npair <= 0) or not np.all(np.isfinite(npair)):
+        raise ValueError('The pair counts must be finite and positive')
+
+    # y = dN/dθ ≈ npair / Δθ (bin average, assigned to the bin centers).
+    # Then take the log to perform linear interpolation in log-log space
+    theta_widths = np.diff(theta_edges_in)
+    theta_centers = 0.5 * (theta_edges_in[1:] + theta_edges_in[:-1])
+    log_dnpair = np.log(npair / theta_widths[:, None, None])
+    log_centers = np.log(theta_centers)
+    log_theta_out = np.log(theta_out)
+
+    # interpolate
+    log_result = interp1d(
+        log_centers, log_dnpair, axis=0, kind='linear', fill_value='extrapolate'
+    )(log_theta_out)
+
+    # move back to linear space
+    return np.exp(log_result)
+
+
+def warn_if_pair_counts_off(
+    npair_meas: np.ndarray, npair_ideal: np.ndarray, probe_key: str, rtol: float = 0.25
+) -> None:
+    """At the smallest theta, the measured counts should be close to the ideal ones
+    (the survey edges and holes matter little). A ratio of ~1/2 in the auto bins
+    signals unique-pair counts, instead of the expected ordered ones.
+    """
+    ratio = npair_meas[0] / npair_ideal[0]
+    if np.any(np.abs(ratio - 1) > rtol):
+        warnings.warn(
+            f'The measured {probe_key} pair counts differ by more than {rtol:.0%} from '
+            'the ideal ones at the smallest theta (measured/ideal ratio in '
+            f'[{ratio.min():.3f}, {ratio.max():.3f}]). Please check n_eff, the survey '
+            'area and the pair counts. Note that the auto bins must contain the '
+            'ordered counts (each pair counted twice), i.e. twice the output of a '
+            'single-catalogue treecorr run.',
+            stacklevel=2,
+        )
 
 
 # ! ==================== build Cl integrand for SVA and MIX covs =====================
@@ -357,6 +586,10 @@ def proj_cov_2d_quad_all_scales(
     return proj_cov_2d_with_weights(cov_hs_ng_4d, weights_1, weights_2)
 
 
+def get_delta_tomo(probe_a_ix: int, probe_b_ix: int, zbins: int) -> np.ndarray:
+    return np.eye(zbins) if probe_a_ix == probe_b_ix else np.zeros((zbins, zbins))
+
+
 class CovarianceProjector:
     r"""
     Base class for all projected covariance computations.
@@ -435,6 +668,7 @@ class CovarianceProjector:
 
         self._set_terms_toloop()
         self._set_neff_and_sigma_eps()
+        self._set_pair_counts()
 
         self.cov_shape_6d = (
             self.nbs,
@@ -463,6 +697,29 @@ class CovarianceProjector:
         # excluded), while the SN term is built analytically from sigma_eps_i and n_eff:
         # it needs this flag to be switched off consistently
         self.include_sampling_noise = self.cfg['covariance']['include_sampling_noise']
+
+    def _set_pair_counts(self):
+        """Pair counts for the SN term: 'analytic' (ideal, from n_eff and the survey
+        area) or 'from_input' (measured, read from file)."""
+        self.pair_counts = self.cfg['covariance']['pair_counts']
+        self.pc_theta_edges_rad, self.pc_pair_sums_dict = None, None
+        if (
+            self.pair_counts == 'from_input'
+            and self.cfg['covariance']['include_sampling_noise']
+        ):
+            self.pc_theta_edges_rad, self.pc_pair_sums_dict = load_pair_counts(
+                self.cfg['covariance']['pair_counts_filename'], self.zbins
+            )
+
+    def _get_measured_pair_sums(self, probe_hs: str) -> tuple[np.ndarray, np.ndarray]:
+        """Measured pair weight sums (sum_w, sum_w2) for the harmonic-space probe
+        ('LL', 'GL', 'GG'), on the file's theta grid."""
+        if probe_hs not in self.pc_pair_sums_dict:
+            raise KeyError(
+                f'sum_w_{probe_hs} and sum_w2_{probe_hs} are needed for the SN term, '
+                f'but they are not in {self.cfg["covariance"]["pair_counts_filename"]}'
+            )
+        return self.pc_pair_sums_dict[probe_hs]
 
     def proj_mix_sva_simps_vectorized(
         self,

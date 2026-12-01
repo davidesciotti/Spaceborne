@@ -9,18 +9,6 @@ from scipy.integrate import simpson as simps
 from spaceborne import constants
 from spaceborne import sb_lib as sl
 
-# ! prefactor for limber and curved-sky corrections
-# prefactor = np.array(
-#     [np.sqrt(math.factorial(int(ell) + 2) / math.factorial(int(ell) - 2)) * \
-# (2 / (2 * ell + 1)) ** 2
-#      for ell in ell_grid])
-
-# prefactor = prefactor.reshape((-1, 1, 1))
-
-# if divide_cls_by_prefactor:
-#     cl_LL_3D /= prefactor ** 2
-#     cl_GL_3D /= prefactor
-
 
 c = constants.SPEED_OF_LIGHT
 
@@ -236,7 +224,7 @@ def cl_integral_prefactor(z, cl_integral_convention, use_h_units, cosmo_ccl):
     - Option 2: Euclid convention. Euclid kernels and integration
     "prefactor" = dr/dz / r(z)**2 = c/H0 / (E(z)*r(z)**2)
     this is because dr/dz = c/H(z) = c/(H0*E(z))
-    - Option 3: Euclid_KE_approximation. In this case you only need one of these
+    - Option 3: Euclid_TH_approximation. In this case you only need one of these
     prefactors in the integral (since it's
     a simple integral over distance). The dr_1/r_1^2 * dr_2/r_2^2 of the previous
     case becomes dr/r**4, in this way
@@ -254,7 +242,7 @@ def cl_integral_prefactor(z, cl_integral_convention, use_h_units, cosmo_ccl):
         cl_integral_prefactor = (
             1 / r_of_z**2 * dr_dz
         )  # this is not dV/dz! that's why I don't write dV in the function name
-    elif cl_integral_convention == 'Euclid_KE_approximation':
+    elif cl_integral_convention == 'Euclid_TH_approximation':
         cl_integral_prefactor = (
             1 / r_of_z**4 * dr_dz
         )  # this is not dV/dz! that's why I don't write dV in the function name
@@ -332,7 +320,6 @@ def get_omega_k0(omega_m0, omega_lambda0):
     return omega_k0
 
 
-
 def get_mass_split(extra_pars: dict):
     """Map camb's num_massive_neutrinos to CCL's mass_split ('single' if unset)."""
     mass_split_dict = {1: 'single', 3: 'equal'}
@@ -355,7 +342,7 @@ def instantiate_cosmo_ccl_obj(fiducial_pars: dict, extra_pars: dict):
     extra_pars = {"camb": {"halofit_version": "mead2020_feedback",
                                  "HMCode_logT_AGN": 7.75}}
     """
-    
+
     # flatten the dictionary if it's nested
     fiducial_pars = sl.flatten_dict(fiducial_pars)
 
@@ -376,9 +363,7 @@ def instantiate_cosmo_ccl_obj(fiducial_pars: dict, extra_pars: dict):
         mass_split=mass_split,
     )['Omega_nu_mass']
 
-    omega_cdm0 = (
-        fiducial_pars['Omega_m0'] - fiducial_pars['Omega_b0'] - omega_nu0
-    )
+    omega_cdm0 = fiducial_pars['Omega_m0'] - fiducial_pars['Omega_b0'] - omega_nu0
 
     cosmo_ccl = ccl.Cosmology(
         Omega_c=omega_cdm0,

@@ -955,7 +955,10 @@ class SpaceborneConfigChecker:
                 
     def check_implemented(self) -> None:
         """Check that the requested configuration is implemented."""
-        if self.cfg['covariance']['which_pk_responses'] == 'separate_universe':
+        if (
+            self.cfg['covariance']['SSC']
+            and self.cfg['covariance']['which_pk_responses'] == 'separate_universe'
+        ):
             raise NotImplementedError(
                 'The separate universe response needs updating. '
                 'Please use "which_pk_responses: halo_model" for the moment.'

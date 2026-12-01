@@ -118,7 +118,10 @@ def load_pair_counts(filename: str, zbins: int) -> tuple[np.ndarray, dict]:
                     f'{name}_{key} in {filename} must be finite and positive'
                 )
             # LL and GG are symmetric in (zi, zj), GL is not
-            if key in ('LL', 'GG') and not np.allclose(arr, arr.transpose(0, 2, 1)):
+            # atol=0: the sums scale with the weights, can be arbitrarily small
+            if key in ('LL', 'GG') and not np.allclose(
+                arr, arr.transpose(0, 2, 1), rtol=1e-6, atol=0
+            ):
                 raise ValueError(
                     f'{name}_{key} in {filename} must be symmetric in (zi, zj): '
                     'please provide both triangles'

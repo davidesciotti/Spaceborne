@@ -263,8 +263,8 @@ mask:
 
 covariance:
   G: True # Type: bool. Enable/disable the Gaussian covariance term.
-  SSC: False # Type: bool. Enable/disable the super-sample covariance (SSC) term
-  cNG: True # Type: bool. Enable/disable the connected non-Gaussian (cNG) covariance term
+  SSC: True # Type: bool. Enable/disable the super-sample covariance (SSC) term
+  cNG: False # Type: bool. Enable/disable the connected non-Gaussian (cNG) covariance term
 
   BNT_transform: False # Type: bool. Whether to BNT-transform the covariance
 

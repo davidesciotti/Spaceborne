@@ -111,7 +111,7 @@ nz:
   # with A_eff = fsky * 4pi sr [to be converted to arcmin^2] and fsky calculated
   # as the mean of the footprint (binary or fractional) over the whole sky
   ngal_sources: [8.09215, 8.09215, 8.09215] # Type: list[float], len = 'zbins'
-  ngal_lenses: [4.09216, 4.09215, 4.09215] # Type: list[float], len = 'zbins'
+  ngal_lenses: [4.09215, 4.09215, 4.09215] # Type: list[float], len = 'zbins'
 
   # [Note] while it can convenient to manipulate the n(z) at runtime, to guarantee consistent results, it is
   #        generally better to perform all of these steps outside of Spaceborne and to avoid any

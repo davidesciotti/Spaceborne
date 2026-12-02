@@ -271,10 +271,8 @@ obs_space = _cfgps['space']
 
 # ! check/create paths
 if not os.path.exists(output_path):
-    raise FileNotFoundError(
-        f'Output path {output_path} does not exist. '
-        'Please create it before running the script.'
-    )
+    os.makedirs(output_path)
+    print(f'Created output folder {output_path}')
 
 # ! ======================== START HARDCODED OPTIONS/PARAMETERS ========================
 use_h_units = False  # whether or not to normalize Megaparsecs by little h
@@ -980,6 +978,14 @@ if cfg['C_ell']['use_input_cls']:
 cl_3x2pt_5d = wf_cl_lib.compute_cls_or_interpolate_input_cls(
     bin_obj.ells_3x2pt, io_obj, ccl_obj, cfg, zbins, cl_ccl_kwargs, show_warnings=True
 )
+
+# the NG terms are computed from the cfg, not from the input Cls: check consistency
+if cfg['C_ell']['use_input_cls']:
+    wf_cl_lib.check_input_cls_vs_sb(
+        cl_in_5d=cl_3x2pt_5d,
+        cl_sb_5d=_cl_3x2pt_5d_sb,
+        warn=cfg['covariance']['SSC'] or cfg['covariance']['cNG'],
+    )
 
 # Cl plots
 sb_plt.plot_tomo_diag_cls(cl_3x2pt_5d, _cl_3x2pt_5d_sb, cfg, io_obj, bin_obj, clr)

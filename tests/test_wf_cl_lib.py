@@ -33,6 +33,7 @@ import pyccl as ccl
 import pytest
 from scipy.integrate import simpson as simps
 
+from spaceborne import sb_lib as sl
 from spaceborne import wf_cl_lib as wl
 
 
@@ -533,3 +534,94 @@ class TestShiftNz:
         nz = wl.nz_smail(z_grid, 0.6, 1.0)[:, None]
         with pytest.warns(UserWarning, match='dz_shifts are quite large'):
             wl.shift_nz(z_grid, nz, dz_shifts=[0.5], normalize=False)
+
+
+# ---------------------------------------------------------------------------
+# check_input_cls_vs_sb
+# ---------------------------------------------------------------------------
+
+
+def _toy_cl_5d(nbl=20, zbins=3):
+    """Positive-definite toy 3x2pt Cls with a near-zero cross-spectrum (0, 2)."""
+    ells = np.geomspace(10, 2000, nbl)
+    amp = np.eye(zbins) + 0.3 * (np.ones((zbins, zbins)) - np.eye(zbins))
+    amp[0, 2] = amp[2, 0] = 1e-4  # non-overlapping bins
+    cl_3d = ells[:, None, None] ** -1.2 * amp[None]
+    return sl.build_cl_3x2pt_5d(cl_3d, cl_3d.copy(), cl_3d.copy())
+
+
+def _mismatch_warnings(recwarn):
+    return [w for w in recwarn if 'input Cls differ' in str(w.message)]
+
+
+def test_check_input_cls_identical_no_warning(recwarn):
+    cl = _toy_cl_5d()
+    diff_dict = wl.check_input_cls_vs_sb(cl, cl)
+    assert not _mismatch_warnings(recwarn)
+    assert set(diff_dict) == {'LL', 'GL', 'GG'}
+    for diff in diff_dict.values():
+        assert diff.shape == cl.shape[2:]
+        assert np.all(diff == 0)
+
+
+def test_check_input_cls_single_bin_bias_mismatch_warns():
+    # a bias error in one lens bin only must be caught: the median is taken over ell
+    # for each pair, not over all pairs at once
+    cl_sb = _toy_cl_5d()
+    cl_in = cl_sb.copy()
+    b = np.array([1.0, 1.2, 1.0])  # input bias / cfg bias
+    cl_in[1, 1] *= b[None, :, None] * b[None, None, :]
+    cl_in[1, 0] *= b[None, :, None]
+    with pytest.warns(UserWarning, match='GG input Cls differ'):
+        diff_dict = wl.check_input_cls_vs_sb(cl_in, cl_sb, rtol=0.1)
+    assert np.all(diff_dict['LL'] == 0)
+    np.testing.assert_allclose(diff_dict['GG'][:, 1, 1], 0.44)  # b^2 - 1
+    np.testing.assert_allclose(diff_dict['GL'][:, 1, 1], 0.2)  # b - 1
+
+
+def test_check_input_cls_gl_normalised_by_gg_and_ll_autos():
+    cl_sb = _toy_cl_5d()
+    cl_sb[0, 0] *= 4.0  # make the LL autos differ from the GL diagonal
+    cl_in = cl_sb.copy()
+    cl_in[1, 0] *= 1.1
+    diff_gl = wl.check_input_cls_vs_sb(cl_in, cl_sb, warn=False)['GL']
+    gg_autos = np.diagonal(cl_sb[1, 1], axis1=1, axis2=2)
+    ll_autos = np.diagonal(cl_sb[0, 0], axis1=1, axis2=2)
+    expected = 0.1 * cl_sb[1, 0] / np.sqrt(gg_autos[:, :, None] * ll_autos[:, None, :])
+    np.testing.assert_allclose(diff_gl, expected)
+
+
+def test_check_input_cls_near_zero_cross_ignored(recwarn):
+    cl_sb = _toy_cl_5d()
+    cl_in = cl_sb.copy()
+    for a, b in [(0, 0), (1, 1)]:
+        cl_in[a, b][:, 0, 2] *= 2.0  # 100% relative error on a ~0 cross-spectrum
+        cl_in[a, b][:, 2, 0] *= 2.0
+    diff_dict = wl.check_input_cls_vs_sb(cl_in, cl_sb)
+    assert not _mismatch_warnings(recwarn)
+    assert diff_dict['GG'].max() < 1e-3
+
+
+def test_check_input_cls_median_ignores_localised_diffs(recwarn):
+    cl_sb = _toy_cl_5d(nbl=20)
+    cl_in = cl_sb.copy()
+    cl_in[0, 0][:3] *= 1.5  # e.g. non-Limber at the lowest ells
+    wl.check_input_cls_vs_sb(cl_in, cl_sb)
+    assert not _mismatch_warnings(recwarn)
+
+
+def test_check_input_cls_warn_flag(recwarn):
+    cl_sb = _toy_cl_5d()
+    diff_dict = wl.check_input_cls_vs_sb(2 * cl_sb, cl_sb, warn=False)
+    assert not _mismatch_warnings(recwarn)
+    np.testing.assert_allclose(diff_dict['LL'][:, 0, 0], 1.0)
+
+
+def test_check_input_cls_nan_warns():
+    cl = _toy_cl_5d()
+    cl[1, 1][:, 2, 2] = 0.0  # a zero SB auto-spectrum -> 0/0
+    with (
+        np.errstate(invalid='ignore'),
+        pytest.warns(UserWarning, match='NaN values found in the GG'),
+    ):
+        wl.check_input_cls_vs_sb(cl, cl)

@@ -98,6 +98,66 @@ def compute_cls_or_interpolate_input_cls(
     return cl_3x2pt_5d
 
 
+def check_input_cls_vs_sb(
+    cl_in_5d: np.ndarray, cl_sb_5d: np.ndarray, rtol: float = 0.1, warn: bool = True
+) -> dict:
+    """Compare the input Cls with the ones SB computes from the cfg; the non-Gaussian
+    terms use the latter, so a mismatch makes G and NG inconsistent.
+
+    For each probe, D_ij(ell) = |C_in - C_SB|_ij / sqrt(C_SB_ii C_SB_jj), with GL
+    (lens i, source j) normalised by sqrt(C_GG_ii C_LL_jj). For autos this is the
+    relative difference, for cross-spectra the change in the correlation coefficient
+    between bins i and j. The check takes the median over ell for each (i, j) pair,
+    then the worst pair. Probes not read from file have C_in = C_SB, hence D = 0.
+
+    Args:
+        cl_in_5d, cl_sb_5d: Cls used by the code and computed by SB from the cfg,
+            shape (2, 2, nbl, zbins, zbins).
+        rtol: warning threshold on the worst pair's median over ell of D_ij.
+        warn: whether to warn if the threshold is exceeded.
+
+    Returns:
+        dict probe -> D_ij(ell), shape (nbl, zbins, zbins).
+    """
+
+    assert cl_in_5d.shape == cl_sb_5d.shape, 'input and SB Cls must have same shape'
+
+    cl_ll_autos = np.abs(np.diagonal(cl_sb_5d[0, 0], axis1=1, axis2=2))
+    cl_gg_autos = np.abs(np.diagonal(cl_sb_5d[1, 1], axis1=1, axis2=2))
+
+    # normalise by the auto-spectra of the two fields; GL is (lens i, source j)
+    norm_ll = np.sqrt(cl_ll_autos[:, :, None] * cl_ll_autos[:, None, :])
+    norm_gl = np.sqrt(cl_gg_autos[:, :, None] * cl_ll_autos[:, None, :])
+    norm_gg = np.sqrt(cl_gg_autos[:, :, None] * cl_gg_autos[:, None, :])
+
+    diff_ll = np.abs(cl_in_5d[0, 0] - cl_sb_5d[0, 0]) / norm_ll
+    diff_gl = np.abs(cl_in_5d[1, 0] - cl_sb_5d[1, 0]) / norm_gl
+    diff_gg = np.abs(cl_in_5d[1, 1] - cl_sb_5d[1, 1]) / norm_gg
+
+    for diff, name in ((diff_ll, 'LL'), (diff_gl, 'GL'), (diff_gg, 'GG')):
+        if np.any(np.isnan(diff)):
+            warnings.warn(
+                f'NaN values found in the {name} Cl difference; check input and '
+                'Spaceborne Cls.',
+                stacklevel=2,
+            )
+        # median over ell for each (i, j) pair, then take the worst pair
+        median_per_pair = np.median(diff, axis=0)
+        worst_pair = np.unravel_index(np.argmax(median_per_pair), median_per_pair.shape)
+        worst_value = median_per_pair[worst_pair]
+        worst_pair = tuple(int(z) for z in worst_pair)
+        if warn and worst_value > rtol:
+            warnings.warn(
+                f'{name} input Cls differ from the Spaceborne ones by up to '
+                f'{worst_value:.1%} (median over ell, z pair {worst_pair}). '
+                'The non-Gaussian terms use the cfg (cosmology, n(z), IA, galaxy and '
+                'magnification bias), so they are inconsistent with the Gaussian term.',
+                stacklevel=2,
+            )
+
+    return {'LL': diff_ll, 'GL': diff_gl, 'GG': diff_gg}
+
+
 def normalize_nz(n_z, z):
     integral = simps(y=n_z, x=z, axis=0)
     n_z_norm = n_z / integral

@@ -6,6 +6,7 @@ import numpy as np
 import pyccl as ccl
 import scipy
 from matplotlib import cm
+from pyccl import CCLError
 from scipy.integrate import simpson as simps
 from scipy.interpolate import CubicSpline, interp1d
 
@@ -549,43 +550,50 @@ def get_luminosity_ratio_interpolator(lumin_ratio_2d_arr):
     return func
 
 
+def _cl_fallback(
+    cosmo, t1, t2, ells, p_of_k_a, **cl_ccl_kwargs
+) -> tuple[np.ndarray, bool]:
+    try:
+        cl = ccl.angular_cl(cosmo, t1, t2, ells, p_of_k_a=p_of_k_a, **cl_ccl_kwargs)
+        return cl, False
+    except CCLError:
+        cosmo.cosmo.status_message = ''
+        kw = {**cl_ccl_kwargs, 'limber_integration_method': 'spline'}
+        cl = ccl.angular_cl(cosmo, t1, t2, ells, p_of_k_a=p_of_k_a, **kw)
+        return cl, True
+
+
 def cl_ccl(wf_a, wf_b, ells, zbins, p_of_k_a, cosmo, cl_ccl_kwargs: dict):
+
+    failed = []
     is_auto_spectrum = wf_a == wf_b
     nbl = len(ells)
+    cl_3d = np.zeros((nbl, zbins, zbins))
 
     if p_of_k_a is None:
         p_of_k_a = 'delta_matter:delta_matter'
 
-    if is_auto_spectrum:
-        cl_3d = np.zeros((nbl, zbins, zbins))
-        for zi, zj in zip(
-            np.triu_indices(zbins)[0], np.triu_indices(zbins)[1], strict=False
-        ):
-            cl_3d[:, zi, zj] = ccl.angular_cl(
+    for zi in range(zbins):
+        zj_start = zi if is_auto_spectrum else 0
+        for zj in range(zj_start, zbins):
+            cl_3d[:, zi, zj], fell_back = _cl_fallback(
                 cosmo, wf_a[zi], wf_b[zj], ells, p_of_k_a=p_of_k_a, **cl_ccl_kwargs
             )
+            # record the (zi, zj) pair if the fallback method was used
+            if fell_back:
+                failed.append((zi, zj))
+
+    # symmetrize for auto-spectra
+    if is_auto_spectrum:
         for ell_ix in range(nbl):
             cl_3d[ell_ix, :, :] = sl.symmetrize_2d_array(cl_3d[ell_ix, :, :])
 
-    else:
-        # be very careful with the order of the zi, zj loops: you have to revert them in NESTED list comprehensions to
-        # have zi as first axis and zj as second axis (the code below is tested and works)
-        cl_3d = np.array(
-            [
-                [
-                    ccl.angular_cl(
-                        cosmo,
-                        wf_a[zi],
-                        wf_b[zj],
-                        ells,
-                        p_of_k_a=p_of_k_a,
-                        **cl_ccl_kwargs,
-                    )
-                    for zj in range(zbins)
-                ]
-                for zi in range(zbins)
-            ]
-        ).transpose(2, 0, 1)  # transpose to have ell as first axis
+    if failed:
+        warnings.warn(
+            'CCL angular_cl quad integration failed for at least one (zi, zj) pair. '
+            'The fallback method "spline" was used instead.',
+            stacklevel=2,
+        )
     return cl_3d
 
 
@@ -593,11 +601,13 @@ def stem(cl_4d, variations_arr, zbins, nbl, percent_tolerance=1):
     # instantiate array of derivatives
     dcl_3d = np.zeros((nbl, zbins, zbins))
 
-    # create copy of the "x" and "y" arrays, because their items could get popped by the stem algorithm
+    # create copy of the "x" and "y" arrays, because their items could get popped by
+    # the stem algorithm
     cl_4d_cpy = cl_4d.copy()
     variations_arr_cpy = variations_arr.copy()
 
-    # TODO is there a way to specify the axis along which to fit, instead of having to loop over i, j, ell?
+    # TODO is there a way to specify the axis along which to fit, instead of
+    # having to loop over i, j, ell?
     for zi in range(zbins):
         for zj in range(zbins):
             for ell in range(nbl):

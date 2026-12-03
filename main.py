@@ -501,7 +501,6 @@ ccl_obj = ccl_interface.CCLInterface(
     gsl_params=cfg['precision']['gsl_params'],
 )
 # set other useful attributes
-ccl_obj.p_of_k_a = 'delta_matter:delta_matter'
 ccl_obj.zbins = zbins
 ccl_obj.output_path = output_path
 ccl_obj.ng_cov_gal_bias_model = cfg['covariance']['ng_cov_gal_bias_model']

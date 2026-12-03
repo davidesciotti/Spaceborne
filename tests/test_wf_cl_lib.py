@@ -23,9 +23,13 @@ invariants rather than golden numbers:
   CCL growth factor.
 * ``shift_nz`` -- a zero shift is the identity; a shift by delta moves the
   first moment (``get_z_means``) by ~delta.
+* ``cl_ccl_3d`` -- matches direct ``ccl.angular_cl`` calls per (zi, zj) pair
+  (auto, cross, non-square), auto-spectra are symmetric and only the upper
+  triangle is computed, empty kwargs use CCL's defaults. The qag -> spline
+  fallback is tested by monkeypatching ``ccl.angular_cl`` to fail on one pair.
 
-Plotting helpers, CCL-heavy ``cl_ccl``/``compute_cls_or_interpolate_input_cls``
-and the STEM derivative helper are intentionally not covered here.
+Plotting helpers, ``compute_cls_or_interpolate_input_cls`` and the STEM
+derivative helper are intentionally not covered here.
 """
 
 import numpy as np
@@ -625,3 +629,126 @@ def test_check_input_cls_nan_warns():
         pytest.warns(UserWarning, match='NaN values found in the GG'),
     ):
         wl.check_input_cls_vs_sb(cl, cl)
+
+
+# ---------------------------------------------------------------------------
+# cl_ccl_3d
+# ---------------------------------------------------------------------------
+_ELLS_CL = np.geomspace(10, 2000, 6)
+
+
+@pytest.fixture(scope='module')
+def tracers(cosmo):
+    """3 Gaussian lensing and 2 Gaussian clustering tracers (cheap cosmology)."""
+    z = np.linspace(0.01, 2.5, 200)
+
+    def nz(mean):
+        return (z, np.exp(-0.5 * ((z - mean) / 0.15) ** 2))
+
+    wl_tr = [ccl.WeakLensingTracer(cosmo, dndz=nz(m)) for m in (0.4, 0.8, 1.2)]
+    gc_tr = [
+        ccl.NumberCountsTracer(
+            cosmo, has_rsd=False, dndz=nz(m), bias=(z, np.ones_like(z))
+        )
+        for m in (0.3, 0.7)
+    ]
+    return {'wl': wl_tr, 'gc': gc_tr}
+
+
+def _direct_cl_3d(cosmo, t1, t2, ells, **kw):
+    """Reference: call ccl.angular_cl on every (zi, zj) pair."""
+    return np.array(
+        [[ccl.angular_cl(cosmo, a, b, ells, **kw) for b in t2] for a in t1]
+    ).transpose(2, 0, 1)
+
+
+class TestClCcl3d:
+    """Tests for cl_ccl_3d and its per-pair qag -> spline fallback."""
+
+    kw = {'limber_integration_method': 'qag_quad'}
+
+    def test_auto_matches_direct_and_is_symmetric(self, cosmo, tracers):
+        t = tracers['wl']
+        cl = wl.cl_ccl_3d(cosmo, t, t, _ELLS_CL, self.kw)
+        assert cl.shape == (len(_ELLS_CL), 3, 3)
+        np.testing.assert_array_equal(cl, cl.transpose(0, 2, 1))
+        ref = _direct_cl_3d(cosmo, t, t, _ELLS_CL, **self.kw)
+        np.testing.assert_allclose(cl, ref, rtol=1e-12, atol=0)
+
+    def test_auto_computes_upper_triangle_only(self, cosmo, tracers, monkeypatch):
+        t = tracers['wl']
+        real = ccl.angular_cl
+        calls = []
+
+        def counting(cosmo, t1, t2, ells, **kw):
+            calls.append((t.index(t1), t.index(t2)))
+            return real(cosmo, t1, t2, ells, **kw)
+
+        monkeypatch.setattr(wl.ccl, 'angular_cl', counting)
+        wl.cl_ccl_3d(cosmo, t, t, _ELLS_CL, self.kw)
+        assert sorted(calls) == [(i, j) for i in range(3) for j in range(i, 3)]
+
+    def test_cross_non_square_matches_direct(self, cosmo, tracers):
+        t1, t2 = tracers['gc'], tracers['wl']
+        cl = wl.cl_ccl_3d(cosmo, t1, t2, _ELLS_CL, self.kw)
+        assert cl.shape == (len(_ELLS_CL), 2, 3)
+        ref = _direct_cl_3d(cosmo, t1, t2, _ELLS_CL, **self.kw)
+        np.testing.assert_allclose(cl, ref, rtol=1e-12, atol=0)
+
+    def test_empty_kwargs_use_ccl_defaults(self, cosmo, tracers, recwarn):
+        """An empty kwargs dict (cl_CCL_kwargs: null) uses CCL's defaults,
+        including the default power spectrum (no p_of_k_a is passed)."""
+        t = tracers['gc']
+        cl = wl.cl_ccl_3d(cosmo, t, t, _ELLS_CL, {})
+        ref = _direct_cl_3d(cosmo, t, t, _ELLS_CL)
+        np.testing.assert_allclose(cl, ref, rtol=1e-12, atol=0)
+        assert not [w for w in recwarn if 'spline' in str(w.message)]
+
+    def test_fallback_only_for_failing_pair(self, cosmo, tracers, monkeypatch):
+        t1, t2 = tracers['gc'], tracers['wl']
+        real = ccl.angular_cl
+        methods = {}
+
+        def failing(cosmo, a, b, ells, **kw):
+            method = kw.get('limber_integration_method', 'qag_quad')
+            pair = (t1.index(a), t2.index(b))
+            if pair == (1, 0) and method == 'qag_quad':
+                raise ccl.CCLError('fake integration failure')
+            methods[pair] = method
+            return real(cosmo, a, b, ells, **kw)
+
+        monkeypatch.setattr(wl.ccl, 'angular_cl', failing)
+        kw = dict(self.kw)
+        with pytest.warns(UserWarning, match='spline'):
+            cl = wl.cl_ccl_3d(cosmo, t1, t2, _ELLS_CL, kw)
+
+        # only the failing pair is recomputed with spline, the rest keep qag_quad
+        assert methods.pop((1, 0)) == 'spline'
+        assert set(methods.values()) == {'qag_quad'}
+        # the caller's kwargs are not modified
+        assert kw == self.kw
+
+        monkeypatch.undo()
+        np.testing.assert_allclose(
+            cl[:, 1, 0],
+            real(cosmo, t1[1], t2[0], _ELLS_CL, limber_integration_method='spline'),
+            rtol=1e-12,
+            atol=0,
+        )
+        np.testing.assert_allclose(
+            cl[:, 0, :],
+            _direct_cl_3d(cosmo, t1[:1], t2, _ELLS_CL, **self.kw)[:, 0, :],
+            rtol=1e-12,
+            atol=0,
+        )
+
+    def test_spline_failure_raises(self, cosmo, tracers, monkeypatch):
+        """If the spline retry fails too, the CCLError propagates."""
+
+        def always_failing(cosmo, a, b, ells, **kw):
+            raise ccl.CCLError('fake integration failure')
+
+        monkeypatch.setattr(wl.ccl, 'angular_cl', always_failing)
+        t = tracers['wl']
+        with pytest.raises(ccl.CCLError):
+            wl.cl_ccl_3d(cosmo, t, t, _ELLS_CL, {})

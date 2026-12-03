@@ -9,7 +9,8 @@ Note the function mutates and returns its inputs in place (``cl_ll_3d[...]
 *=  ...``); we assert both the returned values and the in-place aliasing.
 
 The CCLInterface class and compute_cl_3x2pt_5d are intentionally not
-covered here (they need a full CCL cosmology + tracer setup).
+covered here (they need a full CCL cosmology + tracer setup); the per-probe
+Cl computation they call, wf_cl_lib.cl_ccl_3d, is tested in test_wf_cl_lib.py.
 """
 
 import numpy as np

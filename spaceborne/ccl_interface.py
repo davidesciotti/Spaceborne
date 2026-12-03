@@ -48,30 +48,30 @@ def compute_cl_3x2pt_5d(
     cl_ccl_kwargs: dict,
     n_probes_hs: int = 2,
 ) -> np.ndarray:
-    """Just a wrapper to quickly compute the CCL cls, including the multiplicative
+    """Just a wrapper to quickly compute the 3x2pt CCL cls, including the multiplicative
     shear bias"""
 
     nbl = len(ells)
 
-    cl_ll_3d = ccl_obj.compute_cls(
+    cl_ll_3d = wf_cl_lib.cl_ccl_3d(
+        ccl_obj.cosmo_ccl,
+        ccl_obj.wf_lensing_obj,
+        ccl_obj.wf_lensing_obj,
         ells,
-        ccl_obj.p_of_k_a,
-        ccl_obj.wf_lensing_obj,
-        ccl_obj.wf_lensing_obj,
         cl_ccl_kwargs,
     )
-    cl_gl_3d = ccl_obj.compute_cls(
-        ells,
-        ccl_obj.p_of_k_a,
+    cl_gl_3d = wf_cl_lib.cl_ccl_3d(
+        ccl_obj.cosmo_ccl,
         ccl_obj.wf_galaxy_obj,
         ccl_obj.wf_lensing_obj,
+        ells,
         cl_ccl_kwargs,
     )
-    cl_gg_3d = ccl_obj.compute_cls(
+    cl_gg_3d = wf_cl_lib.cl_ccl_3d(
+        ccl_obj.cosmo_ccl,
+        ccl_obj.wf_galaxy_obj,
+        ccl_obj.wf_galaxy_obj,
         ells,
-        ccl_obj.p_of_k_a,
-        ccl_obj.wf_galaxy_obj,
-        ccl_obj.wf_galaxy_obj,
         cl_ccl_kwargs,
     )
 
@@ -145,7 +145,6 @@ class CCLInterface:
         )
 
         # declare attributes set at runtime
-        self.p_of_k_a = _UNSET
         self.zbins: int = _UNSET
         self.output_path: str = _UNSET
         self.ng_cov_gal_bias_model: str = _UNSET
@@ -344,19 +343,6 @@ class CCLInterface:
         self.wf_density_obj = wf_objs['density']
         self.wf_mag_obj = wf_objs['mag']
 
-    def compute_cls(self, ell_grid, p_of_k_a, kernel_a, kernel_b, cl_ccl_kwargs: dict):
-        cl_ab_3d = wf_cl_lib.cl_ccl(
-            wf_a=kernel_a,
-            wf_b=kernel_b,
-            ells=ell_grid,
-            zbins=self.zbins,
-            p_of_k_a=p_of_k_a,
-            cosmo=self.cosmo_ccl,
-            cl_ccl_kwargs=cl_ccl_kwargs,
-        )
-
-        return cl_ab_3d
-
     def set_kernel_arr(self, z_grid_wf, has_mag_bias):
         self.z_grid_wf = z_grid_wf
         a_arr = cosmo_lib.z_to_a(z_grid_wf)
@@ -444,12 +430,6 @@ class CCLInterface:
         self, which_ng_cov: str, unique_probe_combs: list, gal_bias_1d: np.ndarray
     ):
 
-        # the default pk must be passed to the Tk3D functions as None, not as
-        # 'delta_matter:delta_matter'
-        p_of_k_a = (
-            None if self.p_of_k_a == 'delta_matter:delta_matter' else self.p_of_k_a
-        )
-
         # TODO get default grids info when passing a, k = None
         # or, to set to the default:
         # a_grid_trisp = None
@@ -465,9 +445,7 @@ class CCLInterface:
             # in this case, only the LLLL trispectrum is needed. The compute_trisp_abcd
             # already only uses the 'L' entries, but I keep the 'LLLL' arg for clarity
             if which_ng_cov == 'cNG' and self.ng_cov_gal_bias_model == 'linear_bias':
-                trisp_mmmm = self.compute_trisp_abcd(
-                    which_ng_cov, 'LLLL', p_of_k_a=p_of_k_a
-                )
+                trisp_mmmm = self.compute_trisp_abcd(which_ng_cov, 'LLLL')
 
             for probe_abcd in unique_probe_combs:
                 probe_ab, probe_cd = sl.split_probe_name(probe_abcd, space='harmonic')
@@ -479,13 +457,11 @@ class CCLInterface:
                     # set all keys to the same trispectrum
                     trisp_abcd = trisp_mmmm
                 else:
-                    trisp_abcd = self.compute_trisp_abcd(
-                        which_ng_cov, probe_abcd, p_of_k_a=p_of_k_a
-                    )
+                    trisp_abcd = self.compute_trisp_abcd(which_ng_cov, probe_abcd)
 
                 self.trisp_dict[probe_ab, probe_cd] = trisp_abcd
 
-    def compute_trisp_abcd(self, which_ng_cov, probe_abcd, p_of_k_a):
+    def compute_trisp_abcd(self, which_ng_cov, probe_abcd):
         probe_a, probe_b, probe_c, probe_d = probe_abcd
 
         trisp_func, additional_args = self.get_trisp_func(
@@ -497,7 +473,6 @@ class CCLInterface:
             extrap_order_lok=1,
             extrap_order_hik=1,
             use_log=False,
-            p_of_k_a=p_of_k_a,
             **additional_args,
         )
 

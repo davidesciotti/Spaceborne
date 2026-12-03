@@ -550,34 +550,34 @@ def get_luminosity_ratio_interpolator(lumin_ratio_2d_arr):
     return func
 
 
-def _cl_fallback(
-    cosmo, t1, t2, ells, p_of_k_a, **cl_ccl_kwargs
-) -> tuple[np.ndarray, bool]:
+def _cl_fallback(cosmo, t1, t2, ells, **kw) -> tuple[np.ndarray, bool]:
     try:
-        cl = ccl.angular_cl(cosmo, t1, t2, ells, p_of_k_a=p_of_k_a, **cl_ccl_kwargs)
+        cl = ccl.angular_cl(cosmo, t1, t2, ells, **kw)
         return cl, False
     except CCLError:
         cosmo.cosmo.status_message = ''
-        kw = {**cl_ccl_kwargs, 'limber_integration_method': 'spline'}
-        cl = ccl.angular_cl(cosmo, t1, t2, ells, p_of_k_a=p_of_k_a, **kw)
+        kw = {**kw, 'limber_integration_method': 'spline'}
+        cl = ccl.angular_cl(cosmo, t1, t2, ells, **kw)
         return cl, True
 
 
-def cl_ccl(wf_a, wf_b, ells, zbins, p_of_k_a, cosmo, cl_ccl_kwargs: dict):
+def cl_ccl_3d(
+    cosmo: ccl.Cosmology, t1: list, t2: list, ells: np.ndarray, cl_ccl_kwargs: dict
+) -> np.ndarray:
 
     failed = []
-    is_auto_spectrum = wf_a == wf_b
+    is_auto_spectrum = t1 == t2
+
     nbl = len(ells)
-    cl_3d = np.zeros((nbl, zbins, zbins))
+    zbins_a = len(t1)
+    zbins_b = len(t2)
+    cl_3d = np.zeros((nbl, zbins_a, zbins_b))
 
-    if p_of_k_a is None:
-        p_of_k_a = 'delta_matter:delta_matter'
-
-    for zi in range(zbins):
+    for zi in range(zbins_a):
         zj_start = zi if is_auto_spectrum else 0
-        for zj in range(zj_start, zbins):
+        for zj in range(zj_start, zbins_b):
             cl_3d[:, zi, zj], fell_back = _cl_fallback(
-                cosmo, wf_a[zi], wf_b[zj], ells, p_of_k_a=p_of_k_a, **cl_ccl_kwargs
+                cosmo, t1[zi], t2[zj], ells, **cl_ccl_kwargs
             )
             # record the (zi, zj) pair if the fallback method was used
             if fell_back:

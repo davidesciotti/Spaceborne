@@ -294,6 +294,10 @@ def plot_kernels(ccl_obj, z_grid: np.ndarray, zbins: int, clr: list):
     plt.tight_layout()
 
 
+# default per-label line styles: input Cls dashed and drawn on top of the SB ones
+CL_TRIANGLE_STYLES = {'input': {'ls': '--', 'zorder': 3}}
+
+
 def cls_triangle_plot(
     ells_dict: dict,
     cls_dict: dict,
@@ -302,187 +306,91 @@ def cls_triangle_plot(
     twoellplusone: bool = False,
     suptitle=None,
     cov_6d=None,
+    styles: dict | None = None,
 ):
-    fig, ax = plt.subplots(
-        zbins, zbins, figsize=(7, 7), sharex=True, sharey=True, squeeze=False
-    )
+    """Grid of C_ell^{ij} panels (lower triangle only if is_auto), one curve per
+    label of cls_dict. `styles` maps labels to plot kwargs (default:
+    CL_TRIANGLE_STYLES); `cov_6d`, if given, adds Gaussian error bars."""
+    assert ells_dict.keys() == cls_dict.keys(), 'ells_dict and cls_dict keys differ'
+    styles = CL_TRIANGLE_STYLES if styles is None else styles
 
-    for zi in range(zbins):
-        for zj in range(zbins):
-            if is_auto and zj > zi:
-                ax[zi, zj].axis('off')
-                continue
+    # panels keep their size as zbins grows
+    size = max(7, zbins)
+    fig, ax = plt.subplots(zbins, zbins, figsize=(size, size), sharex=True, sharey=True)
+    # the grid fills the figure: labels, legend and title are placed outside it
+    fig.subplots_adjust(left=0, bottom=0, right=1, top=1, wspace=0, hspace=0)
 
-            for label, (ells, cls) in zip(
-                ells_dict.keys(),
-                zip(ells_dict.values(), cls_dict.values(), strict=True),
-                strict=True,
-            ):
-                prefac = 2 * ells + 1 if twoellplusone else 1.0
+    # visible panels
+    if is_auto:
+        rows, cols = np.tril_indices(zbins)
+        for zi, zj in zip(*np.triu_indices(zbins, 1), strict=True):
+            ax[zi, zj].axis('off')
+    else:
+        rows, cols = np.indices((zbins, zbins)).reshape(2, -1)
+    panels = list(zip(rows, cols, strict=True))
 
-                if cov_6d is None:
-                    ax[zi, zj].plot(
-                        ells,
-                        prefac * cls[:, zi, zj],
-                        label=label if (zi == zbins - 1 and zj == zbins - 1) else None,
-                        alpha=1,
-                        ls='--' if label == 'input' else '-',
-                        # zorder=2.0,
-                        lw=1.5,
-                    )
-                else:
-                    ax[zi, zj].errorbar(
-                        ells,
-                        prefac * cls[:, zi, zj],
-                        yerr=np.sqrt(np.diag(cov_6d[:, :, zi, zj, zi, zj])),
-                        label=label if (zi == zbins - 1 and zj == zbins - 1) else None,
-                        alpha=1,
-                        ls='--' if label == 'input' else '-',
-                        # zorder=2.0,
-                        lw=1.5,
-                    )
+    sigma = None if cov_6d is None else np.sqrt(np.einsum('aaijij->aij', cov_6d))
+    y_min, y_max = np.inf, -np.inf
+    for label, cls in cls_dict.items():
+        ells = ells_dict[label]
+        prefac = 2 * ells + 1 if twoellplusone else np.ones_like(ells)
+        y = prefac[:, None, None] * cls
+        y_min = min(y_min, y[:, rows, cols].min())
+        y_max = max(y_max, y[:, rows, cols].max())
+        kw = {'lw': 1.5, 'ls': '-', **styles.get(label, {}), 'label': label}
+        for zi, zj in panels:
+            yerr = None if sigma is None else prefac * sigma[:, zi, zj]
+            ax[zi, zj].errorbar(ells, y[:, zi, zj], yerr=yerr, **kw)
 
-            ax[zi, zj].axhline(0.0, c='k', lw=0.8, zorder=0)
-            ax[zi, zj].tick_params(axis='both', which='both', direction='in')
+    for zi, zj in panels:
+        ax[zi, zj].axhline(0.0, c='k', lw=0.8, zorder=0)
+        ax[zi, zj].tick_params(axis='both', which='both', direction='in')
+        ax[zi, zj].text(
+            0.96,
+            0.94,
+            f'{zi + 1}-{zj + 1}',
+            transform=ax[zi, zj].transAxes,
+            ha='right',
+            va='top',
+            fontsize='xx-small',
+            bbox={'boxstyle': 'round,pad=0.2', 'fc': 'white', 'ec': '0.6', 'lw': 0.5},
+        )
 
-            # rotate y ticks
-            # if zj == 0:
-            #     for tick_label in ax[zi, zj].get_yticklabels():
-            #         tick_label.set_rotation(45)
-
-    # Axes formatting
+    # scales and limits are shared by all panels: set them once
     ax[0, 0].set_xscale('log')
     ax[0, 0].xaxis.get_major_locator().set_params(numticks=99)
     ax[0, 0].xaxis.get_minor_locator().set_params(
         numticks=99, subs=np.arange(0.1, 1.0, 0.1)
     )
+    linthresh = 1e-10
     ax[0, 0].set_yscale(
-        'symlog', linthresh=1e-10, linscale=0.45, subs=np.arange(0.1, 1.0, 0.1)
+        'symlog', linthresh=linthresh, linscale=0.45, subs=np.arange(0.1, 1.0, 0.1)
     )
-
-    # Axis limits
-    # max_cl = np.max([cls_dict[key] for key in cls_dict])
-    # min_cl = np.min([cls_dict[key] for key in cls_dict])
-    # max_ell = np.max([ells_dict[key] for key in ells_dict])
-    # min_ell = (
-    #     5
-    #     if np.min([ells_dict[key] for key in ells_dict]) > 5
-    #     else np.min([ells_dict[key] for key in cls_dict])
-    # )  # this is admittedly a bit arbitrary
-    # ax[0, 0].set_ylim(min_cl - np.abs(5 * min_cl), 5 * max_cl)
-    # ax[0, 0].set_xlim(min_ell, 2 * max_ell)
-
-    all_plotted = []
-    for label in ells_dict:
-        ells = ells_dict[label]
-        cls = cls_dict[label]
-        prefac = 2 * ells + 1 if twoellplusone else 1.0
-        # Loop over all zi, zj (including only visible panels if is_auto)
-        for zi in range(zbins):
-            for zj in range(zbins):
-                if is_auto and zj > zi:
-                    continue
-                all_plotted.append(prefac * cls[:, zi, zj])
-    all_plotted = np.concatenate([arr.flatten() for arr in all_plotted])
-    max_cl = np.max(all_plotted)
-    min_cl = np.min(all_plotted)
-    ax[0, 0].set_ylim(
-        min_cl - 0.1 * (max_cl - min_cl), max_cl + 0.1 * (max_cl - min_cl)
-    )
-
-    for zi in range(zbins):
-        for zj in range(zbins):
-            if not (is_auto and zj > zi):
-                ax[zi, zj].autoscale(False)
-
-    for zi in range(zbins):
-        for zj in range(zbins):
-            if not (is_auto and zj > zi):
-                ax[zi, zj].set_yscale(
-                    'symlog',
-                    linthresh=1e-10,
-                    linscale=0.45,
-                    subs=np.arange(0.1, 1.0, 0.1),
-                )
-
-    fig.subplots_adjust(
-        left=0.0, bottom=0.0, right=1.0, top=1.0, wspace=0.0, hspace=0.0
-    )
+    # the negative side only extends as far as the data: if (almost) everything is
+    # positive, it shrinks to the linear band around 0
+    y_lo = -linthresh if y_min > -linthresh else 2 * y_min
+    ax[0, 0].set_ylim(y_lo, y_max + 0.1 * (y_max - y_min))
 
     fig.supxlabel('$\\ell$', y=-0.05, va='top')
     fig.supylabel('$C_\\ell$', x=-0.1, ha='right')
 
-    # Add legend in bottom-right visible subplot
-    ax[-1, -1].legend(loc='upper right', fontsize='small')
-
+    # legend right above the grid, suptitle above the legend
+    legend = fig.legend(
+        *ax[-1, -1].get_legend_handles_labels(),
+        loc='lower center',
+        bbox_to_anchor=(0.5, 1.0),
+        ncols=len(cls_dict),
+        fontsize='small',
+        frameon=False,
+    )
     if suptitle is not None:
-        fig.suptitle(suptitle)
+        renderer = fig.canvas.get_renderer()  # measures the legend, no full draw
+        bbox = legend.get_window_extent(renderer).transformed(
+            fig.transFigure.inverted()
+        )
+        fig.suptitle(suptitle, y=bbox.y1, va='bottom')
 
     return fig, ax
-
-
-def cls_triangle_plot_v2(cl_dict, zbins, is_auto, weights=None):
-    """
-    Function adapted from https://heracles.readthedocs.io/stable/examples/example.html
-    """
-
-    # Find max y value across all cls for setting y-axis limits
-    cl_list = [cl_dict[key]['cls'] for key in cl_dict]
-    max_y = 1.5 * np.max([np.max(cl) for cl in cl_list])
-
-    # Find min and max y values across all ells for setting x-axis limits
-    ell_list = [cl_dict[key]['ells'] for key in cl_dict]
-    max_x = 3 * np.max([np.max(ell) for ell in ell_list])
-    min_x = 1 / 3 * np.min([np.min(ell) for ell in ell_list])
-
-    fig, ax = plt.subplots(
-        zbins, zbins, figsize=(zbins, zbins), sharex=True, sharey=True
-    )
-
-    for key in cl_dict:
-        ells = cl_dict[key]['ells']
-        cl_3d = cl_dict[key]['cls']
-        ls = cl_dict[key]['ls']
-
-        prefactor = 2 * ells + 1 if weights == 'twoellplusone' else 1.0
-
-        if is_auto:
-            for zi in range(zbins):
-                for zj in range(zi):
-                    ax[zj, zi].axis('off')
-                for zj in range(zi, zbins):
-                    ax[zj, zi].plot(
-                        ells, prefactor * cl_3d[:, zi, zj], label=key, ls=ls
-                    )
-                    ax[zj, zi].axhline(0.0, c='k', zorder=-1)
-                    ax[zj, zi].tick_params(axis='both', which='both', direction='in')
-        else:
-            for zi in range(zbins):
-                for zj in range(zbins):
-                    ax[zj, zi].plot(
-                        ells, prefactor * cl_3d[:, zi, zj], label=key, ls=ls
-                    )
-                    ax[zj, zi].axhline(0.0, c='k', zorder=-1)
-                    ax[zj, zi].tick_params(axis='both', which='both', direction='in')
-
-    ax[0, 0].set_xscale('log')
-    ax[0, 0].set_xlim(min_x, max_x)
-    ax[0, 0].xaxis.get_major_locator().set_params(numticks=99)
-    ax[0, 0].xaxis.get_minor_locator().set_params(
-        numticks=99, subs=np.arange(0.1, 1.0, 0.1)
-    )
-    # ax[0, 0].set_yscale(
-    # 'symlog', linthresh=1e-7, linscale=0.45, subs=np.arange(0.1, 1.0, 0.1)
-    # )
-    # ax[0, 0].set_ylim(-2e-7, max_y)
-    # ax[0, 0].set_yscale('log')
-    ax[-1, -1].legend(loc='lower right', bbox_to_anchor=(1, -1))
-
-    fig.subplots_adjust(
-        left=0.0, bottom=0.0, right=1.0, top=1.0, wspace=0.0, hspace=0.0
-    )
-    fig.supxlabel(r'$\ell$', y=-0.05, va='top')
-    fig.supylabel(r'$C_\ell$ diff [%]', x=-0.1, ha='right')
 
 
 def bar_plot(

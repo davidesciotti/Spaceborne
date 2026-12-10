@@ -222,31 +222,32 @@ def triangle_plot_cls_wrapper():
     # this is a lil' bit convoluted: the cls used by the code (wither from input or from sb)
     # are stored in ccl_obj.cl_xx_3d. The cl_xx_3d_sb are only computed if 'use_input_cls'
     # is True and are only plotted in that case
-    _key = 'input' if cfg['C_ell']['use_input_cls'] else 'SB'
-    _ell_dict_wl = {_key: bin_obj.ells_3x2pt}
-    _ell_dict_xc = {_key: bin_obj.ells_3x2pt}
-    _ell_dict_gc = {_key: bin_obj.ells_3x2pt}
-    _cl_dict_wl = {_key: cl_3x2pt_5d[0, 0]}
-    _cl_dict_xc = {_key: cl_3x2pt_5d[1, 0]}
-    _cl_dict_gc = {_key: cl_3x2pt_5d[1, 1]}
-    if cfg['C_ell']['use_input_cls']:
-        _ell_dict_wl['SB'] = bin_obj.ells_3x2pt
-        _ell_dict_xc['SB'] = bin_obj.ells_3x2pt
-        _ell_dict_gc['SB'] = bin_obj.ells_3x2pt
-        _cl_dict_wl['SB'] = _cl_3x2pt_5d_sb[0, 0]
-        _cl_dict_xc['SB'] = _cl_3x2pt_5d_sb[1, 0]
-        _cl_dict_gc['SB'] = _cl_3x2pt_5d_sb[1, 1]
+    if not cfg['misc']['cl_triangle_plot']:
+        return
 
-    if cfg['misc']['cl_triangle_plot']:
+    use_input = cfg['C_ell']['use_input_cls']
+    for (a, b), is_auto, name in (
+        ((0, 0), True, 'WL'),
+        ((1, 0), False, 'GGL'),
+        ((1, 1), True, 'GCph'),
+    ):
+        cls_dict = {'input' if use_input else 'SB': cl_3x2pt_5d[a, b]}
+        if use_input:
+            cls_dict['SB'] = _cl_3x2pt_5d_sb[a, b]
+        ells_dict = dict.fromkeys(cls_dict, bin_obj.ells_3x2pt)
         sb_plt.cls_triangle_plot(
-            _ell_dict_wl, _cl_dict_wl, is_auto=True, zbins=zbins, suptitle='WL'
+            ells_dict, cls_dict, is_auto=is_auto, zbins=zbins, suptitle=name
         )
-        sb_plt.cls_triangle_plot(
-            _ell_dict_xc, _cl_dict_xc, is_auto=False, zbins=zbins, suptitle='GGL'
-        )
-        sb_plt.cls_triangle_plot(
-            _ell_dict_gc, _cl_dict_gc, is_auto=True, zbins=zbins, suptitle='GCph'
-        )
+        # with input Cls, also show how far they are from the SB ones
+        if use_input:
+            sb_plt.cls_triangle_plot(
+                ells_dict,
+                cls_dict,
+                is_auto=is_auto,
+                zbins=zbins,
+                ratio_to='SB',
+                suptitle=f'{name}: input vs SB',
+            )
 
 
 # ! ====================================================================================

@@ -63,7 +63,7 @@ ylabel_sigma_relative_fid = mpl_other_dict['ylabel_sigma_relative_fid']
 def plot_tomo_diag_cls(cl_3x2pt_5d, _cl_3x2pt_5d_sb, cfg, io_obj, bin_obj, clr):
 
     zbins = cl_3x2pt_5d.shape[3]
-    
+
     _, ax = plt.subplots(1, 3, figsize=(15, 4))
 
     # cls are (for the moment) in the ccl obj, whether they are imported from input
@@ -307,18 +307,72 @@ def cls_triangle_plot(
     suptitle=None,
     cov_6d=None,
     styles: dict | None = None,
+    ratio_to: str | None = None,
 ):
     """Grid of C_ell^{ij} panels (lower triangle only if is_auto), one curve per
-    label of cls_dict. `styles` maps labels to plot kwargs (default:
-    CL_TRIANGLE_STYLES); `cov_6d`, if given, adds Gaussian error bars."""
+    label of cls_dict, on a symlog y axis shared by all panels.
+
+    - ``ratio_to``: a label of cls_dict. Plots 100 * (C_ell / C_ell^ratio_to - 1)
+      for the other labels instead, on a linear y axis per panel (twoellplusone
+      ignored). Points where |C_ell^ratio_to| < 1e-3 of its max over bin pairs at
+      the same ell are masked.
+    - ``cov_6d``: adds Gaussian error bars or, in ratio mode, a +-1 sigma band.
+    - ``styles``: maps labels to plot kwargs (default CL_TRIANGLE_STYLES).
+    """
     assert ells_dict.keys() == cls_dict.keys(), 'ells_dict and cls_dict keys differ'
     styles = CL_TRIANGLE_STYLES if styles is None else styles
+    sigma = None if cov_6d is None else np.sqrt(np.einsum('aaijij->aij', cov_6d))
+
+    # curves[label] = (ells, y, yerr), y and yerr with shape (n_ell, zbins, zbins)
+    band = None
+    if ratio_to is None:
+        curves = {}
+        for label, cls in cls_dict.items():
+            ells = ells_dict[label]
+            prefac = (2 * ells + 1 if twoellplusone else np.ones_like(ells))[
+                :, None, None
+            ]
+            yerr = None if sigma is None else prefac * sigma
+            curves[label] = (ells, prefac * cls, yerr)
+        ylabel = r'$(2\ell+1)\,C_\ell$' if twoellplusone else r'$C_\ell$'
+    else:
+        assert ratio_to in cls_dict and len(cls_dict) > 1, (
+            f'ratio_to = {ratio_to!r} must be one of several labels of cls_dict'
+        )
+        ells, ref = ells_dict[ratio_to], cls_dict[ratio_to]
+        assert all(np.array_equal(e, ells) for e in ells_dict.values()), (
+            'ratio mode needs the same ells for all labels'
+        )
+        # the ratio is meaningless where the reference is ~0, e.g. GL with the lens
+        # bin behind the source bin
+        ref_scale = np.abs(ref).max(axis=(1, 2), keepdims=True)
+        ref = np.where(np.abs(ref) < 1e-3 * ref_scale, np.nan, ref)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            curves = {
+                label: (ells, 100 * (cls / ref - 1), None)
+                for label, cls in cls_dict.items()
+                if label != ratio_to
+            }
+            if sigma is not None:
+                band = 100 * sigma / np.abs(ref)
+        ylabel = rf'$C_\ell / C_\ell^{{\rm {ratio_to}}} - 1$ [%]'
 
     # panels keep their size as zbins grows
     size = max(7, zbins)
-    fig, ax = plt.subplots(zbins, zbins, figsize=(size, size), sharex=True, sharey=True)
+    # ratios differ a lot between bin pairs: there each panel gets its own y axis,
+    # which needs some horizontal space for the tick labels
+    fig, ax = plt.subplots(
+        zbins, zbins, figsize=(size, size), sharex=True, sharey=ratio_to is None
+    )
     # the grid fills the figure: labels, legend and title are placed outside it
-    fig.subplots_adjust(left=0, bottom=0, right=1, top=1, wspace=0, hspace=0)
+    fig.subplots_adjust(
+        left=0,
+        bottom=0,
+        right=1,
+        top=1,
+        wspace=0 if ratio_to is None else 0.3,
+        hspace=0,
+    )
 
     # visible panels
     if is_auto:
@@ -329,21 +383,35 @@ def cls_triangle_plot(
         rows, cols = np.indices((zbins, zbins)).reshape(2, -1)
     panels = list(zip(rows, cols, strict=True))
 
-    sigma = None if cov_6d is None else np.sqrt(np.einsum('aaijij->aij', cov_6d))
-    y_min, y_max = np.inf, -np.inf
-    for label, cls in cls_dict.items():
-        ells = ells_dict[label]
-        prefac = 2 * ells + 1 if twoellplusone else np.ones_like(ells)
-        y = prefac[:, None, None] * cls
-        y_min = min(y_min, y[:, rows, cols].min())
-        y_max = max(y_max, y[:, rows, cols].max())
+    for label, (ells, y, yerr) in curves.items():
         kw = {'lw': 1.5, 'ls': '-', **styles.get(label, {}), 'label': label}
         for zi, zj in panels:
-            yerr = None if sigma is None else prefac * sigma[:, zi, zj]
-            ax[zi, zj].errorbar(ells, y[:, zi, zj], yerr=yerr, **kw)
+            err = None if yerr is None else yerr[:, zi, zj]
+            ax[zi, zj].errorbar(ells, y[:, zi, zj], yerr=err, **kw)
 
     for zi, zj in panels:
+        if band is not None:
+            ax[zi, zj].fill_between(
+                ells,
+                -band[:, zi, zj],
+                band[:, zi, zj],
+                color='0.85',
+                lw=0,
+                zorder=0,
+                label=r'$\pm 1\sigma$',
+            )
         ax[zi, zj].axhline(0.0, c='k', lw=0.8, zorder=0)
+        if ratio_to is not None and np.all(np.isnan(ref[:, zi, zj])):
+            ax[zi, zj].text(
+                0.5,
+                0.7,
+                r'$C_\ell^{\rm ref} \approx 0$',
+                transform=ax[zi, zj].transAxes,
+                ha='center',
+                va='center',
+                fontsize='small',
+                c='0.4',
+            )
         ax[zi, zj].tick_params(axis='both', which='both', direction='in')
         ax[zi, zj].text(
             0.96,
@@ -356,30 +424,38 @@ def cls_triangle_plot(
             bbox={'boxstyle': 'round,pad=0.2', 'fc': 'white', 'ec': '0.6', 'lw': 0.5},
         )
 
-    # scales and limits are shared by all panels: set them once
+    # the x axis (and the y one, outside ratio mode) is shared: set it once
     ax[0, 0].set_xscale('log')
     ax[0, 0].xaxis.get_major_locator().set_params(numticks=99)
     ax[0, 0].xaxis.get_minor_locator().set_params(
         numticks=99, subs=np.arange(0.1, 1.0, 0.1)
     )
-    linthresh = 1e-10
-    ax[0, 0].set_yscale(
-        'symlog', linthresh=linthresh, linscale=0.45, subs=np.arange(0.1, 1.0, 0.1)
-    )
-    # the negative side only extends as far as the data: if (almost) everything is
-    # positive, it shrinks to the linear band around 0
-    y_lo = -linthresh if y_min > -linthresh else 2 * y_min
-    ax[0, 0].set_ylim(y_lo, y_max + 0.1 * (y_max - y_min))
+    if ratio_to is None:
+        y_vis = np.concatenate(
+            [y[:, rows, cols].ravel() for _, y, _ in curves.values()]
+        )
+        y_vis = y_vis[np.isfinite(y_vis)]
+        linthresh = 1e-10
+        ax[0, 0].set_yscale(
+            'symlog', linthresh=linthresh, linscale=0.45, subs=np.arange(0.1, 1.0, 0.1)
+        )
+        # the negative side only extends as far as the data: if (almost) everything
+        # is positive, it shrinks to the linear band around 0
+        y_min, y_max = y_vis.min(), y_vis.max()
+        y_lo = -linthresh if y_min > -linthresh else 2 * y_min
+        ax[0, 0].set_ylim(y_lo, y_max + 0.1 * (y_max - y_min))
 
     fig.supxlabel('$\\ell$', y=-0.05, va='top')
-    fig.supylabel('$C_\\ell$', x=-0.1, ha='right')
+    fig.supylabel(ylabel, x=-0.1, ha='right')
 
     # legend right above the grid, suptitle above the legend
+    handles, labels = ax[-1, -1].get_legend_handles_labels()
     legend = fig.legend(
-        *ax[-1, -1].get_legend_handles_labels(),
+        handles,
+        labels,
         loc='lower center',
         bbox_to_anchor=(0.5, 1.0),
-        ncols=len(cls_dict),
+        ncols=len(labels),
         fontsize='small',
         frameon=False,
     )

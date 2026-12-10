@@ -26,6 +26,31 @@ dav_to_vinc_par_names = {
 }
 
 
+def interp_extrap_cls(ells_in, cls_in, ells_out):
+    """Interpolate input Cls, shape (n_ell_in, zbins, zbins), onto ells_out.
+
+    - inside the input ell range: cubic spline in log(1 + ell) (log1p allows ell = 0)
+    - below it: the first value is held constant, since a power law diverges as
+      ell -> 0.
+    - above it: power law through the last two input points, i.e. a straight line in
+      log-log. Continuing the spline instead blows up. Where the two points differ in
+      sign (or one is zero) the last value is held constant.
+    """
+    cls_out = CubicSpline(np.log1p(ells_in), cls_in, axis=0)(np.log1p(ells_out))
+
+    below = ells_out < ells_in[0]
+    cls_out[below] = cls_in[0]
+
+    above = ells_out > ells_in[-1]
+    c_prev, c_last = cls_in[-2], cls_in[-1]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        slope = np.log(c_last / c_prev) / np.log(ells_in[-1] / ells_in[-2])
+    slope = np.where(c_prev * c_last > 0, slope, 0.0)
+    cls_out[above] = c_last * (ells_out[above, None, None] / ells_in[-1]) ** slope
+
+    return cls_out
+
+
 def compute_cls_or_interpolate_input_cls(
     ells_out, io_obj, ccl_obj, cfg, zbins, cl_ccl_kwargs, show_warnings: bool = True
 ):
@@ -46,54 +71,37 @@ def compute_cls_or_interpolate_input_cls(
         n_probes_hs=cfg['covariance']['n_probes'],
     )
 
-    # Warn whenever the requested grid extends beyond the input Cls' ell range, which
-    # only happens when reading input Cls (the CCL-generated branch evaluates natively at
-    # every requested ell, so no extrapolation). The partial-sky covariance deliberately
-    # requests ell=0 (NaMaster mode-coupling couples down to ell=0) and an ell_max buffer,
-    # so input files starting at ell_min>0 / ending below the buffer are cubic-extrapolated.
-    # This leaves only the lowest science band's covariance ~few-% sensitive to the
-    # (unconstrained) low-ell Cls; higher bands are unaffected. See ell-grid investigation.
-    for need_input, ells_in, label in (
-        (io_obj.need_input_cl_ll, getattr(io_obj, 'ells_WL_in', None), 'LL'),
-        (io_obj.need_input_cl_gl, getattr(io_obj, 'ells_XC_in', None), 'GL'),
-        (io_obj.need_input_cl_gg, getattr(io_obj, 'ells_GC_in', None), 'GG'),
+    # For each probe, either interpolate the input Cls on the requested grid or use
+    # the SB ones. Input Cls are extrapolated where the grid exceeds their range (see
+    # interp_extrap_cls): the NaMaster grid starts at ell=0, and the other grids may
+    # extend above the input ell_max (the NaMaster one is capped to it in main.py).
+    # The low-ell extrapolation leaves only the lowest science band's covariance
+    # ~few-% sensitive to the (unconstrained) low-ell Cls.
+    cl_3d_dict = {}
+    for label, need_input, ells_in, cls_in, (a, b) in (
+        ('LL', io_obj.need_input_cl_ll, io_obj.ells_WL_in, io_obj.cl_ll_3d_in, (0, 0)),
+        ('GL', io_obj.need_input_cl_gl, io_obj.ells_XC_in, io_obj.cl_gl_3d_in, (1, 0)),
+        ('GG', io_obj.need_input_cl_gg, io_obj.ells_GC_in, io_obj.cl_gg_3d_in, (1, 1)),
     ):
-        if (
-            need_input
-            and (ells_out.min() < ells_in.min() or ells_out.max() > ells_in.max())
-            and show_warnings
-        ):
+        if not need_input:
+            cl_3d_dict[label] = _cl_3x2pt_5d[a, b]
+            continue
+
+        out_of_range = ells_out.min() < ells_in.min() or ells_out.max() > ells_in.max()
+        if show_warnings and out_of_range:
             warnings.warn(
                 f'Requested ell grid [{ells_out.min()}, {ells_out.max()}] exceeds '
                 f'input {label} Cl range [{ells_in.min()}, {ells_in.max()}]; Cls '
-                'outside it are cubic-spline-extrapolated. Please provide input Cls '
-                'covering the full requested ell range for more accurate results.',
+                'outside it are extrapolated (power law above, constant below). '
+                'Please provide input Cls covering the full requested ell range '
+                'for more accurate results.',
                 stacklevel=2,
             )
-
-    # now, either take the input Cl splines and re-interpolate on the desired grid,
-    # or use the newly-generated ones
-    if io_obj.need_input_cl_ll:
-        cl_ll_3d_in_spline = CubicSpline(io_obj.ells_WL_in, io_obj.cl_ll_3d_in, axis=0)
-        _cl_ll_3d = cl_ll_3d_in_spline(ells_out)
-    else:
-        _cl_ll_3d = _cl_3x2pt_5d[0, 0]
-
-    if io_obj.need_input_cl_gl:
-        cl_gl_3d_in_spline = CubicSpline(io_obj.ells_XC_in, io_obj.cl_gl_3d_in, axis=0)
-        _cl_gl_3d = cl_gl_3d_in_spline(ells_out)
-    else:
-        _cl_gl_3d = _cl_3x2pt_5d[1, 0]
-
-    if io_obj.need_input_cl_gg:
-        cl_gg_3d_in_spline = CubicSpline(io_obj.ells_GC_in, io_obj.cl_gg_3d_in, axis=0)
-        _cl_gg_3d = cl_gg_3d_in_spline(ells_out)
-    else:
-        _cl_gg_3d = _cl_3x2pt_5d[1, 1]
+        cl_3d_dict[label] = interp_extrap_cls(ells_in, cls_in, ells_out)
 
     # construct the usual 5d 3x2pt datavector
     cl_3x2pt_5d = sl.build_cl_3x2pt_5d(
-        cl_ll_3d=_cl_ll_3d, cl_gl_3d=_cl_gl_3d, cl_gg_3d=_cl_gg_3d
+        cl_ll_3d=cl_3d_dict['LL'], cl_gl_3d=cl_3d_dict['GL'], cl_gg_3d=cl_3d_dict['GG']
     )
 
     return cl_3x2pt_5d

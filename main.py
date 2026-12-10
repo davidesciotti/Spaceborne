@@ -225,12 +225,15 @@ def triangle_plot_cls_wrapper():
     if not cfg['misc']['cl_triangle_plot']:
         return
 
+    # only the Cls needed by the requested probes
     use_input = cfg['C_ell']['use_input_cls']
-    for (a, b), is_auto, name in (
-        ((0, 0), True, 'WL'),
-        ((1, 0), False, 'GGL'),
-        ((1, 1), True, 'GCph'),
+    for probe, (a, b), is_auto, name in (
+        ('LL', (0, 0), True, 'WL'),
+        ('GL', (1, 0), False, 'GGL'),
+        ('GG', (1, 1), True, 'GCph'),
     ):
+        if not io_obj.cl_needed[probe]:
+            continue
         cls_dict = {'input' if use_input else 'SB': cl_3x2pt_5d[a, b]}
         if use_input:
             cls_dict['SB'] = _cl_3x2pt_5d_sb[a, b]
@@ -1029,9 +1032,9 @@ if cfg['covariance']['partial_sky_method'] in ['NaMaster', 'ensemble']:
     # Cls, what they cover (they are not extrapolated above it)
     ell_max_cap = 3 * cfg['mask']['nside'] - 1
     for need_input, ells_in in (
-        (io_obj.need_input_cl_ll, io_obj.ells_WL_in),
-        (io_obj.need_input_cl_gl, io_obj.ells_XC_in),
-        (io_obj.need_input_cl_gg, io_obj.ells_GC_in),
+        (io_obj.input_cl_needed['LL'], io_obj.ells_WL_in),
+        (io_obj.input_cl_needed['GL'], io_obj.ells_XC_in),
+        (io_obj.input_cl_needed['GG'], io_obj.ells_GC_in),
     ):
         if need_input:
             ell_max_cap = min(ell_max_cap, int(np.max(ells_in)))
@@ -1928,10 +1931,16 @@ np.savetxt(
     fmt='%.18e',
 )
 
-# save cls
-sl.write_cl_tab(output_path, 'cl_ll', cl_3x2pt_5d[0, 0], bin_obj.ells_WL, zbins)
-sl.write_cl_tab(output_path, 'cl_gl', cl_3x2pt_5d[1, 0], bin_obj.ells_XC, zbins)
-sl.write_cl_tab(output_path, 'cl_gg', cl_3x2pt_5d[1, 1], bin_obj.ells_GC, zbins)
+
+# save the Cls needed by the requested probes (whether from input or from SB)
+for probe, name, cl_3d, ells in (
+    ('LL', 'cl_ll', cl_3x2pt_5d[0, 0], bin_obj.ells_WL),
+    ('GL', 'cl_gl', cl_3x2pt_5d[1, 0], bin_obj.ells_XC),
+    ('GG', 'cl_gg', cl_3x2pt_5d[1, 1], bin_obj.ells_GC),
+):
+    if io_obj.cl_needed[probe]:
+        sl.write_cl_tab(output_path, name, cl_3d, ells, zbins)
+
 
 # save ell values
 # TODO save theta

@@ -412,35 +412,33 @@ class IOHandler:
         self.set_needed_input_cls()
 
     def set_needed_input_cls(self):
-        """Sets flags on the required Cl input files based on the requested probes"""
+        """Sets which Cls the requested probes need (cl_needed), and which of these
+        are read from input files (input_cl_needed). Both map 'LL'/'GL'/'GG' to bool.
+        """
 
-        if not self.cfg['C_ell']['use_input_cls']:
-            self.need_input_cl_ll = False
-            self.need_input_cl_gl = False
-            self.need_input_cl_gg = False
-            return
+        self.cl_needed = {}
 
-        # else, if use_input_cls, decide which files are needed based on the
+        # set which Cls (input or internally-generated) are needed based on the
         # probe selection (careful about the cross-covariance case!)
         ps = self.cfg['probe_selection']
         if self.cfg['probe_selection']['space'] == 'harmonic':
-            self.need_input_cl_ll = ps['LL'] or ps['GL']
-            self.need_input_cl_gl = ps['GL'] or (
+            self.cl_needed['LL'] = ps['LL'] or ps['GL']
+            self.cl_needed['GL'] = ps['GL'] or (
                 ps['cross_cov'] and ps['LL'] and ps['GG']
             )
-            self.need_input_cl_gg = ps['GG'] or ps['GL']
+            self.cl_needed['GG'] = ps['GG'] or ps['GL']
 
         elif self.cfg['probe_selection']['space'] == 'real':
-            self.need_input_cl_ll = ps['xip'] or ps['xim'] or ps['gt']
-            self.need_input_cl_gl = ps['gt'] or (
+            self.cl_needed['LL'] = ps['xip'] or ps['xim'] or ps['gt']
+            self.cl_needed['GL'] = ps['gt'] or (
                 ps['cross_cov'] and (ps['xip'] or ps['xim']) and ps['w']
             )
-            self.need_input_cl_gg = ps['w'] or ps['gt']
+            self.cl_needed['GG'] = ps['w'] or ps['gt']
 
         elif self.cfg['probe_selection']['space'] == 'cosebis':
-            self.need_input_cl_ll = ps['En'] or ps['Bn']
-            self.need_input_cl_gl = False
-            self.need_input_cl_gg = False
+            self.cl_needed['LL'] = ps['En'] or ps['Bn']
+            self.cl_needed['GL'] = False
+            self.cl_needed['GG'] = False
 
         else:
             raise ValueError(
@@ -448,13 +446,18 @@ class IOHandler:
                 f'{self.cfg["probe_selection"]["space"]}'
             )
 
+        use_input = self.cfg['C_ell']['use_input_cls']
+        self.input_cl_needed = {
+            p: use_input and needed for p, needed in self.cl_needed.items()
+        }
+
     def print_cl_path(self):
         """Print the path of the input Cl files"""
-        if self.need_input_cl_ll:
+        if self.input_cl_needed['LL']:
             print(f'Using input Cls for LL from file\n{self.cl_cfg["cl_LL_filename"]}')
-        if self.need_input_cl_gl:
+        if self.input_cl_needed['GL']:
             print(f'Using input Cls for GGL from file\n{self.cl_cfg["cl_GL_filename"]}')
-        if self.need_input_cl_gg:
+        if self.input_cl_needed['GG']:
             print(f'Using input Cls for GG from file\n{self.cl_cfg["cl_GG_filename"]}')
 
     def get_nz_fmt(self):
@@ -480,11 +483,11 @@ class IOHandler:
         """Get the format of the input cl files"""
 
         cl_filenames_to_check = []
-        if self.need_input_cl_ll:
+        if self.input_cl_needed['LL']:
             cl_filenames_to_check.append(self.cl_cfg['cl_LL_filename'])
-        if self.need_input_cl_gl:
+        if self.input_cl_needed['GL']:
             cl_filenames_to_check.append(self.cl_cfg['cl_GL_filename'])
-        if self.need_input_cl_gg:
+        if self.input_cl_needed['GG']:
             cl_filenames_to_check.append(self.cl_cfg['cl_GG_filename'])
 
         if self.cl_cfg['use_input_cls']:
@@ -565,32 +568,32 @@ class IOHandler:
 
     def _load_cls_sb(self):
 
-        if self.need_input_cl_ll:
+        if self.input_cl_needed['LL']:
             print(f'Using input Cls for LL from file\n{self.cl_cfg["cl_LL_filename"]}')
             cl_ll_tab = np.genfromtxt(self.cl_cfg['cl_LL_filename'])
             self.ells_WL_in, self.cl_ll_3d_in = import_cl_tab(cl_ll_tab)
-        if self.need_input_cl_gl:
+        if self.input_cl_needed['GL']:
             print(f'Using input Cls for GGL from file\n{self.cl_cfg["cl_GL_filename"]}')
             cl_gl_tab = np.genfromtxt(self.cl_cfg['cl_GL_filename'])
             self.ells_XC_in, self.cl_gl_3d_in = import_cl_tab(cl_gl_tab)
-        if self.need_input_cl_gg:
+        if self.input_cl_needed['GG']:
             print(f'Using input Cls for GG from file\n{self.cl_cfg["cl_GG_filename"]}')
             cl_gg_tab = np.genfromtxt(self.cl_cfg['cl_GG_filename'])
             self.ells_GC_in, self.cl_gg_3d_in = import_cl_tab(cl_gg_tab)
 
     def _load_cls_el(self):
 
-        if self.need_input_cl_ll:
+        if self.input_cl_needed['LL']:
             print(f'Using input Cls for LL from file\n{self.cl_cfg["cl_LL_filename"]}')
             self.ells_WL_in, self.cl_ll_3d_in = load_cl_euclidlib(
                 self.cl_cfg['cl_LL_filename'], 'SHE', 'SHE'
             )
-        if self.need_input_cl_gl:
+        if self.input_cl_needed['GL']:
             print(f'Using input Cls for GGL from file\n{self.cl_cfg["cl_GL_filename"]}')
             self.ells_XC_in, self.cl_gl_3d_in = load_cl_euclidlib(
                 self.cl_cfg['cl_GL_filename'], 'POS', 'SHE'
             )
-        if self.need_input_cl_gg:
+        if self.input_cl_needed['GG']:
             print(f'Using input Cls for GG from file\n{self.cl_cfg["cl_GG_filename"]}')
             self.ells_GC_in, self.cl_gg_3d_in = load_cl_euclidlib(
                 self.cl_cfg['cl_GG_filename'], 'POS', 'POS'

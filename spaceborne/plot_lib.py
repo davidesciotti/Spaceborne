@@ -71,11 +71,11 @@ def plot_tomo_diag_cls(cl_3x2pt_5d, _cl_3x2pt_5d_sb, cfg, io_obj, bin_obj, clr):
     for zi in range(zbins):
         zj = zi
         kw = {'c': clr[zi], 'ls': '-', 'marker': '.'}
-        if io_obj.need_input_cl_ll:
+        if io_obj.input_cl_needed['LL']:
             ax[0].plot(bin_obj.ells_WL, cl_3x2pt_5d[0, 0][:, zi, zj], **kw)
-        if io_obj.need_input_cl_gl:
+        if io_obj.input_cl_needed['GL']:
             ax[1].plot(bin_obj.ells_XC, cl_3x2pt_5d[1, 0][:, zi, zj], **kw)
-        if io_obj.need_input_cl_gg:
+        if io_obj.input_cl_needed['GG']:
             ax[2].plot(bin_obj.ells_GC, cl_3x2pt_5d[1, 1][:, zi, zj], **kw)
 
     # if input cls are used, then overplot the sb predictions on top

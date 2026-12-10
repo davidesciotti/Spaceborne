@@ -77,11 +77,12 @@ def compute_cls_or_interpolate_input_cls(
     # extend above the input ell_max (the NaMaster one is capped to it in main.py).
     # The low-ell extrapolation leaves only the lowest science band's covariance
     # ~few-% sensitive to the (unconstrained) low-ell Cls.
+    _io = io_obj
     cl_3d_dict = {}
     for label, need_input, ells_in, cls_in, (a, b) in (
-        ('LL', io_obj.need_input_cl_ll, io_obj.ells_WL_in, io_obj.cl_ll_3d_in, (0, 0)),
-        ('GL', io_obj.need_input_cl_gl, io_obj.ells_XC_in, io_obj.cl_gl_3d_in, (1, 0)),
-        ('GG', io_obj.need_input_cl_gg, io_obj.ells_GC_in, io_obj.cl_gg_3d_in, (1, 1)),
+        ('LL', _io.input_cl_needed['LL'], _io.ells_WL_in, _io.cl_ll_3d_in, (0, 0)),
+        ('GL', _io.input_cl_needed['GL'], _io.ells_XC_in, _io.cl_gl_3d_in, (1, 0)),
+        ('GG', _io.input_cl_needed['GG'], _io.ells_GC_in, _io.cl_gg_3d_in, (1, 1)),
     ):
         if not need_input:
             cl_3d_dict[label] = _cl_3x2pt_5d[a, b]

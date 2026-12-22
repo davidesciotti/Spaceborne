@@ -741,8 +741,9 @@ def compare_2d_covs(
     - the correlation matrices of A and B,
     - the element-wise symmetric relative difference 2 (A - B) / (|A| + |B|) (see
       sym_rel_diff), in percent (so in [-200, 200]), and the difference in units of
-      the correlation coefficient (A - B) / sqrt(D_ii D_jj) (see corr_units_diff), in
-      percentage points, i.e. 100 x the absolute difference (on the diagonal, it
+      the correlation coefficient (A - B) / sqrt(D_i D_j), with
+      D_i = (|A_ii| + |B_ii|) / 2 (see corr_units_diff), in percentage points, i.e.
+      100 x the absolute difference (on the diagonal, it
       equals the symmetric relative difference of the variances; off the diagonal,
       it is approximately the difference of the correlation coefficients).
     The differences are shown with discrete diverging colour bands at ±diff_bounds;
@@ -1746,8 +1747,7 @@ def sym_rel_diff(a, b) -> np.ndarray:
 
 def corr_units_diff(cov_a, cov_b) -> np.ndarray:
     """Difference between two covariance matrices in units of the correlation
-    coefficient: (A_ij - B_ij) / sqrt(D_ii D_jj), with D the mean of the two
-    (absolute) diagonals.
+    coefficient: (A_ij - B_ij) / sqrt(D_i D_j), with D_i = (|A_ii| + |B_ii|) / 2.
 
     Each element is weighted by how much it matters (relative to the variances of
     the two data points it couples), so that large relative differences in
@@ -1863,7 +1863,8 @@ def smape(y_true, y_pred):
 
 
 def _plot_2d_covs(cov_a, cov_b, name_a, name_b, title, diff_threshold, diff_bounds):
-    """The summary and the 3x2 figure of compare_2d_covs."""
+    """The summary and the 3x2 figure of compare_2d_covs.
+    diff_threshold is already in % (0.1 = 0.1%, not 10%)."""
     fontsize = 25
     A, B = np.asarray(cov_a, dtype=float), np.asarray(cov_b, dtype=float)
     assert A.ndim == 2 and A.shape[0] == A.shape[1] and A.shape == B.shape, (
@@ -1914,13 +1915,13 @@ def _plot_2d_covs(cov_a, cov_b, name_a, name_b, title, diff_threshold, diff_boun
         logs = np.log10(np.abs(A)), np.log10(np.abs(B))
     finite = np.concatenate([lg[np.isfinite(lg)] for lg in logs])
     vmin, vmax = (finite.min(), finite.max()) if finite.size else (None, None)
-    for _ax, lg, name in zip(ax[0], logs, (name_a, name_b), strict=True):
+    for _ax, lg, name in zip(ax[0], logs, ('A', 'B'), strict=True):
         im = _ax.matshow(lg, vmin=vmin, vmax=vmax)
         _ax.set_title(f'log10 |{name}|', fontsize=fontsize)
         fig.colorbar(im, ax=_ax)
 
     # row 2: correlation matrices
-    for _ax, cov, name in zip(ax[1], (A, B), (name_a, name_b), strict=True):
+    for _ax, cov, name in zip(ax[1], (A, B), ('A', 'B'), strict=True):
         im = _ax.matshow(cov2corr(cov), cmap='RdBu_r', vmin=-1, vmax=1)
         _ax.set_title(f'corr {name}', fontsize=fontsize)
         fig.colorbar(im, ax=_ax)
@@ -1941,12 +1942,12 @@ def _plot_2d_covs(cov_a, cov_b, name_a, name_b, title, diff_threshold, diff_boun
         corr_units_ab,
         diff_bounds,
         diff_threshold,
-        '(A - B) / ' + r'$\sqrt{\rho_{ii} \rho_{jj}}$',
+        r'$100\,(A - B) / \sqrt{D_i D_j}$ [pp]',
         fontsize,
     )
 
     fig.suptitle(
-        f'A = {name_a}, B = {name_b}; diff_threshold={diff_threshold}\n{title}',
+        f'{title}\nA: {name_a}, B: {name_b}\ndiff_threshold={diff_threshold}',
         fontsize=fontsize,
     )
     plt.show()

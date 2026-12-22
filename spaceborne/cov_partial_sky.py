@@ -22,6 +22,13 @@ DEG2_IN_SPHERE = constants.DEG2_IN_SPHERE
 DR1_DATE = constants.DR1_DATE
 
 
+def get_zpair_list(zpairs_ab: int, zpairs_cd: int, is_auto: bool) -> list:
+    """(zij, zkl) pairs to compute: upper triangle only for LLLL, GLGL, GGGG."""
+    if is_auto:
+        return list(itertools.combinations_with_replacement(range(zpairs_ab), 2))
+    return list(itertools.product(range(zpairs_ab), range(zpairs_cd)))
+
+
 def couple_cov_6d_tomo(
     mcm_ab: np.ndarray, cov_abcd_6d: np.ndarray, mcm_cd: np.ndarray
 ) -> np.ndarray:
@@ -207,6 +214,8 @@ def nmt_gaussian_cov(
 
         zpairs_ab = ind_dict[probe_ab].shape[0]
         zpairs_cd = ind_dict[probe_cd].shape[0]
+        # for LLLL, GLGL, GGGG: loop only over upper triangle
+        zpair_list = get_zpair_list(zpairs_ab, zpairs_cd, is_auto)
 
         # allocate array, since I will fill it in pieces
         cov_dict['g'][probe_ab, probe_cd]['4d'] = np.zeros(
@@ -251,12 +260,6 @@ def nmt_gaussian_cov(
                 cov_l1l2 = sl.bin_2d_array_vectorized(cov_l1l2, **bin_cov_kw)
 
             return cov_l1l2
-
-        # for LLLL, GLGL, GGGG: loop only over upper triangle
-        if is_auto:
-            zpair_list = list(combinations_with_replacement(range(zpairs_ab), 2))
-        else:
-            zpair_list = list(itertools.product(range(zpairs_ab), range(zpairs_cd)))
 
         # nmt.gaussian_covariance holds the GIL and its OpenMP scales poorly beyond
         # ~10 threads, so run the calls in parallel processes. The NaMaster objects
@@ -1233,15 +1236,12 @@ class CovNaMaster:
         for probe_abcd in tqdm(unique_probe_combs):
             probe_ab, probe_cd = sl.split_probe_name(probe_abcd, space='harmonic')
             self.cw_dict[probe_ab, probe_cd] = {}
+
             zpairs_ab = self.ind_dict[probe_ab].shape[0]
             zpairs_cd = self.ind_dict[probe_cd].shape[0]
             is_auto = probe_ab == probe_cd
-
             # for LLLL, GLGL, GGGG: loop only over upper triangle
-            if is_auto:
-                zpair_list = list(combinations_with_replacement(range(zpairs_ab), 2))
-            else:
-                zpair_list = list(itertools.product(range(zpairs_ab), range(zpairs_cd)))
+            zpair_list = get_zpair_list(zpairs_ab, zpairs_cd, is_auto)
 
             # is there at least one probe that requires weight maps? This is the
             # "general case" (e.g.: weight maps for shear, footprint for clustering:
@@ -1354,19 +1354,18 @@ class CovNaMaster:
             zpairs_ab = self.ind_dict[probe_ab].shape[0]
             zpairs_cd = self.ind_dict[probe_cd].shape[0]
             is_auto = probe_ab == probe_cd
-            for zij in range(zpairs_ab):
-                zkl_range = range(zij, zpairs_cd) if is_auto else range(zpairs_cd)
-                for zkl in zkl_range:
-                    _, _, zi, zj = self.ind_dict[probe_ab][zij]
-                    _, _, zk, zl = self.ind_dict[probe_cd][zkl]
-                    zi, zj, zk, zl = int(zi), int(zj), int(zk), int(zl)
-                    probe_list = list(probe_abcd)
-                    cw_name = self.cw_fname.format(
-                        *probe_list, zi=zi, zj=zj, zk=zk, zl=zl
-                    )
-                    self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl].write_to(
-                        f'{self.cache_path}/{cw_name}'
-                    )
+            # for LLLL, GLGL, GGGG: loop only over upper triangle
+            zpair_list = get_zpair_list(zpairs_ab, zpairs_cd, is_auto)
+
+            for zij, zkl in zpair_list:
+                _, _, zi, zj = self.ind_dict[probe_ab][zij]
+                _, _, zk, zl = self.ind_dict[probe_cd][zkl]
+                zi, zj, zk, zl = int(zi), int(zj), int(zk), int(zl)
+                probe_list = list(probe_abcd)
+                cw_name = self.cw_fname.format(*probe_list, zi=zi, zj=zj, zk=zk, zl=zl)
+                self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl].write_to(
+                    f'{self.cache_path}/{cw_name}'
+                )
 
     def compute_and_save_mcms(self, nell_3x2pt: int, spin0: bool):
         """Explicitly computes and bins the mode coupling matrices.

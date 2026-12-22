@@ -276,7 +276,7 @@ obs_space = _cfgps['space']
 # ! check/create paths
 if not os.path.exists(output_path):
     os.makedirs(output_path)
-    print(f'Created output folder {output_path}')
+    print(f'Created output folder {output_path}\n')
 
 # ! ======================== START HARDCODED OPTIONS/PARAMETERS ========================
 use_h_units = False  # whether or not to normalize Megaparsecs by little h

@@ -1528,15 +1528,12 @@ class CovNaMaster:
         # TODO XXX in general, I should definetly create some function to declutter the
         # TODO XXX "main"...
 
-        # if you want to use the iNKA, the cls to be passed are the coupled ones
-        # divided by fsky
-
         # note: the .copy() is needed, keep it!
         cl_gg_4covnmt = self.cl_3x2pt_unb_5d[1, 1, :, :, :].copy()
         cl_gl_4covnmt = self.cl_3x2pt_unb_5d[1, 0, :, :, :].copy()
         cl_ll_4covnmt = self.cl_3x2pt_unb_5d[0, 0, :, :, :].copy()
 
-        # E->B leakage of the iNKA spectra (spin-2 only)
+        # E -> B leakage of the iNKA spectra (spin-2 only)
         eb_leakage = self.cfg['precision']['iNKA_eb_leakage']
         cl_bb_leak = np.zeros_like(cl_ll_4covnmt)
         if self.cfg['precision']['iNKA']:

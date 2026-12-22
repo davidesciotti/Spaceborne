@@ -126,7 +126,11 @@ def load_pair_counts(filename: str, zbins: int) -> tuple[np.ndarray, dict]:
                     f'{name}_{key} in {filename} must be symmetric in (zi, zj): '
                     'please provide both triangles'
                 )
-
+    print(
+        f'Loaded pair counts from {filename}: probes {list(pair_sums_dict)}, '
+        f'{len(theta_edges_arcmin) - 1} theta bins, '
+        f'theta = [{theta_edges_arcmin[0]:.4f}, {theta_edges_arcmin[-1]:.4f}] arcmin'
+    )
     theta_edges_rad = np.deg2rad(theta_edges_arcmin / 60)
     return theta_edges_rad, pair_sums_dict
 

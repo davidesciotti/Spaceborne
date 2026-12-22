@@ -190,6 +190,7 @@ def nmt_gaussian_cov(
     for probe_abcd in tqdm(unique_probe_combs):
         probe_ab, probe_cd = sl.split_probe_name(probe_abcd, space='harmonic')
         probe_a, probe_b, probe_c, probe_d = list(probe_abcd)
+        is_auto = probe_ab == probe_cd
 
         tqdm.write(
             f'NaMaster G cov: computing probe combination {(probe_ab, probe_cd)}'
@@ -251,7 +252,11 @@ def nmt_gaussian_cov(
 
             return cov_l1l2
 
-        zpair_list = list(itertools.product(range(zpairs_ab), range(zpairs_cd)))
+        # for LLLL, GLGL, GGGG: loop only over upper triangle
+        if is_auto:
+            zpair_list = list(combinations_with_replacement(range(zpairs_ab), 2))
+        else:
+            zpair_list = list(itertools.product(range(zpairs_ab), range(zpairs_cd)))
 
         # nmt.gaussian_covariance holds the GIL and its OpenMP scales poorly beyond
         # ~10 threads, so run the calls in parallel processes. The NaMaster objects
@@ -281,6 +286,9 @@ def nmt_gaussian_cov(
 
         for (zij, zkl), cov_l1l2 in zip(zpair_list, cov_blocks, strict=True):
             cov_dict['g'][probe_ab, probe_cd]['4d'][:, :, zij, zkl] = cov_l1l2
+            # fill lower triangle for auto blocks (LLLL, GLGL, GGGG)
+            if is_auto and zij < zkl:
+                cov_dict['g'][probe_ab, probe_cd]['4d'][:, :, zkl, zij] = cov_l1l2.T
 
     # * symmetrize and set to 0 the remaining probe blocks
     sl.symmetrize_and_fill_probe_blocks(
@@ -749,7 +757,7 @@ def _compute_one_realization(
     del corr_alms_tot, corr_alms_T, corr_alms_E_B
 
     # ! 3. Inject noise at the map level directly to preserve "full resolution"
-    # Before I was cutting the noise at ell_max_3x2pt, but the mask-induced mode 
+    # Before I was cutting the noise at ell_max_3x2pt, but the mask-induced mode
     # coupling
     # leaks power from high-ell into the "nmt band" [ell_min, ell_max_3x2pt]. This is
     # important for a white spectrum, which has non-negligible power at high-ell.
@@ -1229,6 +1237,12 @@ class CovNaMaster:
             zpairs_cd = self.ind_dict[probe_cd].shape[0]
             is_auto = probe_ab == probe_cd
 
+            # for LLLL, GLGL, GGGG: loop only over upper triangle
+            if is_auto:
+                zpair_list = list(combinations_with_replacement(range(zpairs_ab), 2))
+            else:
+                zpair_list = list(itertools.product(range(zpairs_ab), range(zpairs_cd)))
+
             # is there at least one probe that requires weight maps? This is the
             # "general case" (e.g.: weight maps for shear, footprint for clustering:
             # in this case, cov_GGGL can't be taken from the ones precomputed above,
@@ -1244,82 +1258,61 @@ class CovNaMaster:
             # symmetry note: for auto-blocks (LL, LL), (GL, GL), (GG, GG),
             # the symmetry (12) <-> (34) gives
             # cov[GL, GL][i, j, k, l] = cov[GL, GL][k, l, i, j]
-            # which is different from the cross-probe blocks, in which you'r also
+            # which is different from the cross-probe blocks, in which you also
             # have to exchange the probes (GL <-> LL), giving
             # cov[LL, GL][i, j, k, l] = cov[GL, LL][k, l, i, j]
-            # this is implemented for by only looping over the upper triangle of
-            # (zij, zkl) for the auto-blocks (and filling the lower triangle
-            # by reference)
-            for zij in range(zpairs_ab):
-                zkl_range = range(zij, zpairs_cd) if is_auto else range(zpairs_cd)
-                for zkl in zkl_range:
-                    _, _, zi, zj = self.ind_dict[probe_ab][zij]
-                    _, _, zk, zl = self.ind_dict[probe_cd][zkl]
-                    zi, zj, zk, zl = int(zi), int(zj), int(zk), int(zl)
+            # this is implemented by only looping over the upper triangle of
+            # (zij, zkl) for the auto-blocks
+            for zij, zkl in zpair_list:
+                _, _, zi, zj = self.ind_dict[probe_ab][zij]
+                _, _, zk, zl = self.ind_dict[probe_cd][zkl]
+                zi, zj, zk, zl = int(zi), int(zj), int(zk), int(zl)
 
-                    # ! Case 3: compute from weight maps (probe- and bin-dependent)
-                    if use_weight_maps and (not self.load_cached_wsp):
-                        key = (
-                            mask_key(probe_ab[0], zi),
-                            mask_key(probe_ab[1], zj),
-                            mask_key(probe_cd[0], zk),
-                            mask_key(probe_cd[1], zl),
+                # ! Case 3: compute from weight maps (probe- and bin-dependent)
+                if use_weight_maps and (not self.load_cached_wsp):
+                    key = (
+                        mask_key(probe_ab[0], zi),
+                        mask_key(probe_ab[1], zj),
+                        mask_key(probe_cd[0], zk),
+                        mask_key(probe_cd[1], zl),
+                    )
+                    if key not in cw_cache:
+                        _f1 = (
+                            self.fg_dict[zi] if probe_ab[0] == 'G' else self.fl_dict[zi]
                         )
-                        if key not in cw_cache:
-                            _f1 = (
-                                self.fg_dict[zi]
-                                if probe_ab[0] == 'G'
-                                else self.fl_dict[zi]
-                            )
-                            _f2 = (
-                                self.fg_dict[zj]
-                                if probe_ab[1] == 'G'
-                                else self.fl_dict[zj]
-                            )
-                            _f3 = (
-                                self.fg_dict[zk]
-                                if probe_cd[0] == 'G'
-                                else self.fl_dict[zk]
-                            )
-                            _f4 = (
-                                self.fg_dict[zl]
-                                if probe_cd[1] == 'G'
-                                else self.fl_dict[zl]
-                            )
-                            cw_cache[key] = nmt.NmtCovarianceWorkspace()
-                            cw_cache[key].compute_coupling_coefficients(
-                                _f1, _f2, _f3, _f4, spin0_only=spin0
-                            )
-                        self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = cw_cache[key]
+                        _f2 = (
+                            self.fg_dict[zj] if probe_ab[1] == 'G' else self.fl_dict[zj]
+                        )
+                        _f3 = (
+                            self.fg_dict[zk] if probe_cd[0] == 'G' else self.fl_dict[zk]
+                        )
+                        _f4 = (
+                            self.fg_dict[zl] if probe_cd[1] == 'G' else self.fl_dict[zl]
+                        )
+                        cw_cache[key] = nmt.NmtCovarianceWorkspace()
+                        cw_cache[key].compute_coupling_coefficients(
+                            _f1, _f2, _f3, _f4, spin0_only=spin0
+                        )
+                    self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = cw_cache[key]
 
-                    # ! Case 1-2: get from previous computation
-                    elif (not use_weight_maps) and (not self.load_cached_wsp):
-                        self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = cw_dict_ftp[
-                            probe_ab, probe_cd
-                        ]
+                # ! Case 1-2: get from previous computation
+                elif (not use_weight_maps) and (not self.load_cached_wsp):
+                    self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = cw_dict_ftp[
+                        probe_ab, probe_cd
+                    ]
 
-                    # ! Case 4: load cached
-                    elif self.load_cached_wsp:
-                        probe_list = list(probe_abcd)
-                        cw_name = self.cw_fname.format(
-                            *probe_list, zi=zi, zj=zj, zk=zk, zl=zl
-                        )
-                        self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = (
-                            nmt.NmtCovarianceWorkspace()
-                        )
-                        self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl].read_from(
-                            f'{self.cache_path}/{cw_name}'
-                        )
-
-                    # fill lower triangle by reference for auto-blocks
-                    # (if zkl > zij, we are in the upper triangle,
-                    # so swapping them gives the corresponding point in the lower
-                    # triangle)
-                    # TODO XXX this can be done at the nmt cov level and deleted here!
-                    if is_auto and zkl > zij:
-                        self.cw_dict[probe_ab, probe_cd][zk, zl, zi, zj] = self.cw_dict[
-                            probe_ab, probe_cd
-                        ][zi, zj, zk, zl]
+                # ! Case 4: load cached
+                elif self.load_cached_wsp:
+                    probe_list = list(probe_abcd)
+                    cw_name = self.cw_fname.format(
+                        *probe_list, zi=zi, zj=zj, zk=zk, zl=zl
+                    )
+                    self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = (
+                        nmt.NmtCovarianceWorkspace()
+                    )
+                    self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl].read_from(
+                        f'{self.cache_path}/{cw_name}'
+                    )
 
     def save_to_cache(self, unique_probe_combs):
         """Saves to cache the workspeces and covariance workspaces."""
@@ -1543,7 +1536,7 @@ class CovNaMaster:
         cl_gg_4covnmt = self.cl_3x2pt_unb_5d[1, 1, :, :, :].copy()
         cl_gl_4covnmt = self.cl_3x2pt_unb_5d[1, 0, :, :, :].copy()
         cl_ll_4covnmt = self.cl_3x2pt_unb_5d[0, 0, :, :, :].copy()
-        
+
         # E->B leakage of the iNKA spectra (spin-2 only)
         eb_leakage = self.cfg['precision']['iNKA_eb_leakage']
         cl_bb_leak = np.zeros_like(cl_ll_4covnmt)

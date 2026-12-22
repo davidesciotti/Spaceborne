@@ -1536,15 +1536,17 @@ class CovNaMaster:
         # E -> B leakage of the iNKA spectra (spin-2 only)
         eb_leakage = self.cfg['precision']['iNKA_eb_leakage']
         cl_bb_leak = np.zeros_like(cl_ll_4covnmt)
+        # The iNKA approximates the true Cl as couple_cell(Cl) / fsky. The fsky
+        # here must be the *effective* sky fraction of the mask pair that actually
+        # produced the coupling, i.e. mean(w_a * w_b) of the masks used to build
+        # the workspaces. For a binary footprint w^2 = w, so this equals mean(w)
+        # (= fsky_ab_dict); but for fractional weight maps mean(w^2) != mean(w)!
         if self.cfg['precision']['iNKA']:
-            # TODO XXX this could be made more efficient by only looping over the auto-combs
-            # TODO XXX for ll and gg
-            # The iNKA approximates the true Cl as couple_cell(Cl) / fsky. The fsky
-            # here must be the *effective* sky fraction of the mask pair that actually
-            # produced the coupling, i.e. mean(w_a * w_b) of the masks used to build
-            # the workspaces. For a binary footprint w^2 = w, so this equals mean(w)
-            # (= fsky_ab_dict); but for fractional weight maps mean(w^2) != mean(w)!
+            
+            # I could loop over zpairs_auto for LL and GL, but the speedup is 
+            # negligible for the Cls
             for zi, zj in self.zij_cross_combs:
+                
                 # get fskys
                 w_gg_zi = _weight_per_bin(self.weight_maps_gg, zi)
                 w_gg_zj = _weight_per_bin(self.weight_maps_gg, zj)
@@ -1563,6 +1565,7 @@ class CovNaMaster:
                 list_gl = [cl_gl] if self.spin0 else [cl_gl, zero]
                 list_ll = [cl_ll] if self.spin0 else [cl_ll, zero, zero, zero]
 
+                # cpl Cl / fsky, then deconvolve the pixel window
                 cl_gg_4covnmt[:, zi, zj] = (
                     self.wgg_dict[zi, zj].couple_cell(list_gg)[0]
                     / fsky_gg_zij

@@ -20,7 +20,7 @@ dependencies:
   # pymaster dependencies - optional
   - cfitsio
   - fftw
-  - namaster==2.7
+  - namaster>=3.0.1
 
   # pylevin dependencies - optional
   - c-compiler

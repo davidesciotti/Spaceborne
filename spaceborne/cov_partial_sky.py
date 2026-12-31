@@ -728,12 +728,15 @@ def _compute_one_realization(
     wgg_dict, wgl_dict, wll_dict = {}, {}, {}
     if not coupled_cls:
         for zi, zj in itertools.product(range(zbins), repeat=2):
-            wgg_dict[zi, zj] = nmt.NmtWorkspace()
-            wgl_dict[zi, zj] = nmt.NmtWorkspace()
-            wll_dict[zi, zj] = nmt.NmtWorkspace()
-            wgg_dict[zi, zj].read_from(wsp_path_template.format('g', 'g', zi=zi, zj=zj))
-            wgl_dict[zi, zj].read_from(wsp_path_template.format('g', 'l', zi=zi, zj=zj))
-            wll_dict[zi, zj].read_from(wsp_path_template.format('l', 'l', zi=zi, zj=zj))
+            wgg_dict[zi, zj] = nmt.NmtWorkspace.from_file(
+                wsp_path_template.format('g', 'g', zi=zi, zj=zj)
+            )
+            wgl_dict[zi, zj] = nmt.NmtWorkspace.from_file(
+                wsp_path_template.format('g', 'l', zi=zi, zj=zj)
+            )
+            wll_dict[zi, zj] = nmt.NmtWorkspace.from_file(
+                wsp_path_template.format('l', 'l', zi=zi, zj=zj)
+            )
 
     # Reconstruct NmtBin object from edges (nmt_bin_obj objects are not picklable)
     nmt_bin_obj = nmt.NmtBin.from_edges(ell_min_edges, ell_max_edges)
@@ -1073,18 +1076,15 @@ class CovNaMaster:
         # ! 1. If no weight maps are passed, one wsp is sufficient
         if not self.load_cached_wsp:
             if not self.use_weight_maps_gg:
-                self.wgg_ftp = nmt.NmtWorkspace()
-                self.wgg_ftp.compute_coupling_matrix(
+                self.wgg_ftp = nmt.NmtWorkspace.from_fields(
                     self.fg_ftp, self.fg_ftp, self.nmt_bin_obj_wsp
                 )
             if (not self.use_weight_maps_ll) and (not self.use_weight_maps_gg):
-                self.wgl_ftp = nmt.NmtWorkspace()
-                self.wgl_ftp.compute_coupling_matrix(
+                self.wgl_ftp = nmt.NmtWorkspace.from_fields(
                     self.fg_ftp, self.fl_ftp, self.nmt_bin_obj_wsp
                 )
             if not self.use_weight_maps_ll:
-                self.wll_ftp = nmt.NmtWorkspace()
-                self.wll_ftp.compute_coupling_matrix(
+                self.wll_ftp = nmt.NmtWorkspace.from_fields(
                     self.fl_ftp, self.fl_ftp, self.nmt_bin_obj_wsp
                 )
 
@@ -1099,33 +1099,33 @@ class CovNaMaster:
                 wgg_name = self.wsp_fname.format('g', 'g', zi=zi, zj=zj)
                 wgl_name = self.wsp_fname.format('g', 'l', zi=zi, zj=zj)
                 wll_name = self.wsp_fname.format('l', 'l', zi=zi, zj=zj)
-                self.wgg_dict[zi, zj] = nmt.NmtWorkspace()
-                self.wgl_dict[zi, zj] = nmt.NmtWorkspace()
-                self.wll_dict[zi, zj] = nmt.NmtWorkspace()
-                self.wgg_dict[zi, zj].read_from(f'{self.cache_path}/{wgg_name}')
-                self.wgl_dict[zi, zj].read_from(f'{self.cache_path}/{wgl_name}')
-                self.wll_dict[zi, zj].read_from(f'{self.cache_path}/{wll_name}')
+                self.wgg_dict[zi, zj] = nmt.NmtWorkspace.from_file(
+                    f'{self.cache_path}/{wgg_name}'
+                )
+                self.wgl_dict[zi, zj] = nmt.NmtWorkspace.from_file(
+                    f'{self.cache_path}/{wgl_name}'
+                )
+                self.wll_dict[zi, zj] = nmt.NmtWorkspace.from_file(
+                    f'{self.cache_path}/{wll_name}'
+                )
 
             else:
                 if self.use_weight_maps_gg:
-                    self.wgg_dict[zi, zj] = nmt.NmtWorkspace()
-                    self.wgg_dict[zi, zj].compute_coupling_matrix(
+                    self.wgg_dict[zi, zj] = nmt.NmtWorkspace.from_fields(
                         self.fg_dict[zi], self.fg_dict[zj], self.nmt_bin_obj_wsp
                     )
                 else:
                     self.wgg_dict[zi, zj] = self.wgg_ftp
 
                 if self.use_weight_maps_gg or self.use_weight_maps_ll:
-                    self.wgl_dict[zi, zj] = nmt.NmtWorkspace()
-                    self.wgl_dict[zi, zj].compute_coupling_matrix(
+                    self.wgl_dict[zi, zj] = nmt.NmtWorkspace.from_fields(
                         self.fg_dict[zi], self.fl_dict[zj], self.nmt_bin_obj_wsp
                     )
                 else:
                     self.wgl_dict[zi, zj] = self.wgl_ftp
 
                 if self.use_weight_maps_ll:
-                    self.wll_dict[zi, zj] = nmt.NmtWorkspace()
-                    self.wll_dict[zi, zj].compute_coupling_matrix(
+                    self.wll_dict[zi, zj] = nmt.NmtWorkspace.from_fields(
                         self.fl_dict[zi], self.fl_dict[zj], self.nmt_bin_obj_wsp
                     )
                 else:
@@ -1166,9 +1166,9 @@ class CovNaMaster:
         use_footprint_allprobes = self.use_footprint_gg and self.use_footprint_ll
         footprint_is_equal = np.array_equal(self.footprint_gg, self.footprint_ll)
         if use_footprint_allprobes and footprint_is_equal and not self.load_cached_wsp:
-            cw_ftp = nmt.NmtCovarianceWorkspace()
-            cw_ftp.compute_coupling_coefficients(
-                self.fg_ftp, self.fg_ftp, self.fg_ftp, self.fg_ftp, spin0_only=spin0
+            # all_spins: this cw comes from spin-0 fields but is used for all probes
+            cw_ftp = nmt.NmtCovarianceWorkspace.from_fields(
+                self.fg_ftp, self.fg_ftp, self.fg_ftp, self.fg_ftp, all_spins=not spin0
             )
 
         # ! Case 2: if the footprint is used for all probes, but the masks are not equal
@@ -1184,9 +1184,10 @@ class CovNaMaster:
                 _f2 = self.fg_ftp if probe_ab[1] == 'G' else self.fl_ftp
                 _f3 = self.fg_ftp if probe_cd[0] == 'G' else self.fl_ftp
                 _f4 = self.fg_ftp if probe_cd[1] == 'G' else self.fl_ftp
-                cw_dict_ftp[probe_ab, probe_cd] = nmt.NmtCovarianceWorkspace()
-                cw_dict_ftp[probe_ab, probe_cd].compute_coupling_coefficients(
-                    _f1, _f2, _f3, _f4, spin0_only=spin0
+                cw_dict_ftp[probe_ab, probe_cd] = (
+                    nmt.NmtCovarianceWorkspace.from_fields(
+                        _f1, _f2, _f3, _f4, all_spins=not spin0
+                    )
                 )
             elif (
                 use_footprint_allprobes
@@ -1199,14 +1200,12 @@ class CovNaMaster:
         # but in the particular case of auto-correlations I can look just at the
         # specific key:
         if self.use_footprint_gg and not self.load_cached_wsp:
-            cw_dict_ftp['GG', 'GG'] = nmt.NmtCovarianceWorkspace()
-            cw_dict_ftp['GG', 'GG'].compute_coupling_coefficients(
-                self.fg_ftp, self.fg_ftp, self.fg_ftp, self.fg_ftp, spin0_only=spin0
+            cw_dict_ftp['GG', 'GG'] = nmt.NmtCovarianceWorkspace.from_fields(
+                self.fg_ftp, self.fg_ftp, self.fg_ftp, self.fg_ftp, all_spins=not spin0
             )
         if self.use_footprint_ll and not self.load_cached_wsp:
-            cw_dict_ftp['LL', 'LL'] = nmt.NmtCovarianceWorkspace()
-            cw_dict_ftp['LL', 'LL'].compute_coupling_coefficients(
-                self.fl_ftp, self.fl_ftp, self.fl_ftp, self.fl_ftp, spin0_only=spin0
+            cw_dict_ftp['LL', 'LL'] = nmt.NmtCovarianceWorkspace.from_fields(
+                self.fl_ftp, self.fl_ftp, self.fl_ftp, self.fl_ftp, all_spins=not spin0
             )
 
         # ! Case 3: some probes require weight maps, and/or
@@ -1289,9 +1288,8 @@ class CovNaMaster:
                         _f4 = (
                             self.fg_dict[zl] if probe_cd[1] == 'G' else self.fl_dict[zl]
                         )
-                        cw_cache[key] = nmt.NmtCovarianceWorkspace()
-                        cw_cache[key].compute_coupling_coefficients(
-                            _f1, _f2, _f3, _f4, spin0_only=spin0
+                        cw_cache[key] = nmt.NmtCovarianceWorkspace.from_fields(
+                            _f1, _f2, _f3, _f4, all_spins=not spin0
                         )
                     self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = cw_cache[key]
 
@@ -1308,10 +1306,9 @@ class CovNaMaster:
                         *probe_list, zi=zi, zj=zj, zk=zk, zl=zl
                     )
                     self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl] = (
-                        nmt.NmtCovarianceWorkspace()
-                    )
-                    self.cw_dict[probe_ab, probe_cd][zi, zj, zk, zl].read_from(
-                        f'{self.cache_path}/{cw_name}'
+                        nmt.NmtCovarianceWorkspace.from_file(
+                            f'{self.cache_path}/{cw_name}'
+                        )
                     )
 
     def save_to_cache(self, unique_probe_combs):
@@ -1542,11 +1539,9 @@ class CovNaMaster:
         # the workspaces. For a binary footprint w^2 = w, so this equals mean(w)
         # (= fsky_ab_dict); but for fractional weight maps mean(w^2) != mean(w)!
         if self.cfg['precision']['iNKA']:
-            
-            # I could loop over zpairs_auto for LL and GL, but the speedup is 
+            # I could loop over zpairs_auto for LL and GL, but the speedup is
             # negligible for the Cls
             for zi, zj in self.zij_cross_combs:
-                
                 # get fskys
                 w_gg_zi = _weight_per_bin(self.weight_maps_gg, zi)
                 w_gg_zj = _weight_per_bin(self.weight_maps_gg, zj)
